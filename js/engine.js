@@ -462,6 +462,12 @@ export class Engine {
     const groups = Object.entries(g).map(([group, le]) => ({
       group, logEffect: le, pctEffect: (Math.exp(le) - 1) * 100, gbpEffect: (Math.exp(p) - Math.exp(p - le)) * nowF,
     })).sort((a, b) => Math.abs(b.logEffect) - Math.abs(a.logEffect));
+    // Each feature's share of its group's £ effect (in proportion to its log effect), so the parts add up to the group
+    const groupBy = Object.fromEntries(groups.map((x) => [x.group, x]));
+    for (const c of contributions) {
+      const gr = groupBy[c.group];
+      c.gbpEffect = Math.abs(gr.logEffect) > 1e-9 ? (c.logEffect / gr.logEffect) * gr.gbpEffect : Math.exp(p) * c.logEffect * nowF;
+    }
     return { ...out, contributions, groups, baseline: gbp(phi[this.F.length]), rates: this.rateSensitivity(x, nowF) };
   }
 

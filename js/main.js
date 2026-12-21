@@ -253,25 +253,56 @@ function renderStrip(pr, asking, comps) {
   embed("strip", { height: 70, layer: layers });
 }
 
+// Stacked bars: each group's bar is split into its features, green shades raising the estimate and red shades
+// lowering it (darker = bigger). Small features are merged per group and direction; the dark diamond is the net effect.
 function renderDrivers(pr) {
-  const vals = pr.groups.map((g) => ({ ...g, sign: g.gbpEffect >= 0 ? "Raises" : "Lowers" }));
+  const order = [...pr.groups].sort((a, b) => b.gbpEffect - a.gbpEffect).map((g) => g.group);
+  const maxAbs = Math.max(...pr.contributions.map((c) => Math.abs(c.gbpEffect)), 1);
+  const minShow = Math.max(250, 0.02 * maxAbs);
+  const segs = [];
+  const other = {};
+  for (const c of pr.contributions) {
+    if (!c.gbpEffect) continue;
+    if (Math.abs(c.gbpEffect) >= minShow) {
+      segs.push({ group: c.group, label: c.label, value: fmtValue(c.feature, c.value), gbp: c.gbpEffect, pct: c.pctEffect });
+    } else {
+      const k = `${c.group}|${c.gbpEffect > 0 ? "+" : "-"}`;
+      other[k] = other[k] || { group: c.group, gbp: 0, n: 0 };
+      other[k].gbp += c.gbpEffect;
+      other[k].n += 1;
+    }
+  }
+  for (const o of Object.values(other)) {
+    segs.push({ group: o.group, label: `${o.n} smaller feature${o.n > 1 ? "s" : ""}`, value: "", gbp: o.gbp, pct: null });
+  }
+  for (const sg of segs) sg.abs = Math.abs(sg.gbp);
+  const top = Math.max(...segs.map((sg) => sg.abs), 2);
+  const net = pr.groups.map((g) => ({ group: g.group, gbp: g.gbpEffect, pct: g.pctEffect }));
+  const y = { field: "group", type: "nominal", title: null, sort: order, axis: { labelLimit: 220 } };
   embed("drivers", {
-    height: 34 * vals.length + 10,
+    height: 34 * order.length + 10,
     layer: [
-      { data: { values: vals }, mark: { type: "bar", cornerRadius: 4, height: 18 },
+      { data: { values: segs }, mark: { type: "bar", height: 20, stroke: "white", strokeWidth: 1 },
         encoding: {
-          y: { field: "group", type: "nominal", title: null, sort: { field: "gbpEffect", order: "descending" }, axis: { labelLimit: 220 } },
-          x: { field: "gbpEffect", type: "quantitative", title: "Effect vs an average sale (£)", axis: { format: "~s" } },
-          color: { field: "sign", scale: { domain: ["Raises", "Lowers"], range: [C.up, C.red] }, legend: { title: null, orient: "top" } },
-          tooltip: [{ field: "group", title: " " }, { field: "gbpEffect", title: "£", format: "+,.0f" }, { field: "pctEffect", title: "%", format: "+.1f" }] } },
-      { data: { values: [{ x: 0 }] }, mark: { type: "rule", color: "#cccccc" }, encoding: { x: { field: "x", type: "quantitative" } } },
+          y,
+          x: { field: "gbp", type: "quantitative", stack: "zero", title: "Effect vs an average sale (£)", axis: { format: "~s" } },
+          order: { field: "abs", sort: "descending" },
+          color: { field: "gbp", type: "quantitative", legend: null,
+            scale: { domain: [-top, -1, 1, top], range: ["#a3201f", "#f6b9b6", "#b9e3cb", "#0f6b42"], clamp: true } },
+          tooltip: [{ field: "label", title: "Feature" }, { field: "value", title: "Value" },
+            { field: "gbp", title: "£", format: "+,.0f" }, { field: "pct", title: "%", format: "+.1f" }] } },
+      { data: { values: [{ x: 0 }] }, mark: { type: "rule", color: "#9aa1ab" }, encoding: { x: { field: "x", type: "quantitative" } } },
+      { data: { values: net }, mark: { type: "point", shape: "diamond", filled: true, size: 90, color: "#1f2733", stroke: "white", strokeWidth: 1.5 },
+        encoding: { y, x: { field: "gbp", type: "quantitative" },
+          tooltip: [{ field: "group", title: "Group" }, { field: "gbp", title: "Net £", format: "+,.0f" }, { field: "pct", title: "Net %", format: "+.1f" }] } },
     ],
   });
-  $("baseline").textContent = `Starting point: the average training sale, ${gbp(pr.baseline)} in today's money. Each bar is `
-    + "that group's combined contribution (SHAP values from the model).";
+  $("baseline").innerHTML = `Starting point: the average training sale, ${gbp(pr.baseline)} in today's money. Each bar splits `
+    + 'a group into its features: <span class="good">green</span> parts raise the estimate and <span class="bad">red</span> parts '
+    + "lower it, darker for bigger effects. The ◆ marks the group's net effect. Hover or tap a part for the feature "
+    + "(SHAP values from the model).";
 }
 
-// Log-price features (shown in £), log £/m² features, log ratios (shown as %), and coded EPC fields
 const LOG_PRICE = new Set(["log_prev_price_adj", "local_price_knn", "local_price_knn_type", "prev_price_ref", "prev2_price_ref",
   "pc_price", "pc_type_price", "street_price", "street_type_price", "sector_price", "knn5_type", "knn_type_wd"]);
 const LOG_M2 = new Set(["local_price_per_m2_knn", "pc_m2", "street_m2", "sector_m2", "knn_type_m2", "prev_price_per_m2"]);
