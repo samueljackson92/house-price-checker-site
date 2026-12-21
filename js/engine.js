@@ -60,6 +60,12 @@ export function expectedRooms(beds, ptype) {
   return beds + (["D", "S"].includes(ptype) && beds >= 3 ? 2 : 1);
 }
 
+// Inverse of expectedRooms: bedrooms implied by an EPC habitable-room count (Land Registry has no bedroom count)
+export function expectedBeds(rooms, ptype) {
+  if (typeof rooms !== "number" || Number.isNaN(rooms) || !rooms) return null;
+  return Math.max(0, rooms - (["D", "S"].includes(ptype) && rooms >= 5 ? 2 : 1));
+}
+
 const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 
 // Most common street among homes (ties: alphabetical), as Predictor.home_street
