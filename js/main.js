@@ -2,7 +2,7 @@
 
 import { Engine, daysToDate, expectedBeds, median, monthlyPayment } from "./engine.js";
 import { FORM_DEFAULTS, clearState, loadState, readForm, saveState, toListing, writeForm } from "./form.js";
-import { renderEnergy } from "./energy.js";
+import { attachComparableEnergy, bandOf, ratingColour, renderEnergy } from "./energy.js";
 import { titleCase } from "./text.js";
 
 const C = { blue: "#257de0", blueLight: "#b6d5f8", blueDark: "#1757ac", orange: "#f47230", red: "#ec4647",
@@ -123,7 +123,7 @@ async function run() {
 
     const { row, x, notes, sv } = await engine.buildRow(L, loc, home);
     const pr = engine.predict(x, loc, row.property_type);
-    const comps = await engine.comparables(row, loc);
+    const comps = await attachComparableEnergy(engine, await engine.comparables(row, loc));
     if (!ctxStats) ctxStats = await fetch(DATA + "context.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     current = { L, loc, home, row, x, sv, notes, pr, comps, energy: null };
     saveState({ ...raw, home: homeChoice === "auto" ? "" : homeChoice });
@@ -235,7 +235,7 @@ function render() {
   renderHistory();
   const cur = current;
   renderEnergy($("energy"), { engine, home: cur.home, row: cur.row, L, loc, sv: cur.sv, pr })
-    .then((e) => { if (current === cur) { cur.energy = e; renderMortgage(); } })
+    .then((e) => { if (current === cur) { cur.energy = e; renderMortgage(); renderComps(cur.comps, loc, false); } })
     .catch((e) => { console.error(e); $("energy").textContent = "Energy details unavailable."; });
 }
 
@@ -408,19 +408,22 @@ function renderPrevSales() {
     + "It doesn't allow for changes to the home since, such as an extension or refurbishment.</p>";
 }
 
-function renderComps(comps, loc) {
+function renderComps(comps, loc, withMap = true) {
   const el = $("comps");
   if (!comps.length) {
     el.innerHTML = "<p>No sales of the same type within 1.5 km in the last two years.</p>";
   } else {
-    el.innerHTML = '<p class="hint scroll-hint">Scroll the table sideways for size, bedrooms and £/m² →</p>'
+    el.innerHTML = '<p class="hint scroll-hint">Scroll the table sideways for size, bedrooms, £/m², EPC and running costs →</p>'
       + compsTable(comps) + `<p class="hint">The 10 most similar sales of the same type within 1.5 km in the last two years, `
       + "weighing distance, how recent, floor area and number of rooms (habitable rooms: bedrooms + living rooms, from the EPC). "
       + "“Today” moves each sale price with the house price index for its district and type. Each comparable's small figures show the "
       + "difference from this listing: its price today vs the asking price, and its size, bedrooms and £/m² vs this home. "
-      + '<span class="good">Green</span> means this listing compares well (comparables worth more, or smaller), '
-      + '<span class="bad">red</span> that it compares badly. Bedrooms for past sales are estimated from the EPC\'s habitable rooms.</p>';
+      + '<span class="good">Green</span> means this listing compares well (comparables worth more, smaller, or dearer to run), '
+      + '<span class="bad">red</span> that it compares badly. Bedrooms for past sales are estimated from the EPC\'s habitable rooms. '
+      + "EPC and running costs (heating, hot water and lighting per year, at today's fuel prices) come from each home's latest "
+      + "energy certificate; “potential” is the certificate's estimate if its recommended improvements were made.</p>";
   }
+  if (!withMap) return;
   if (!window.L) { $("map").textContent = "Map unavailable."; return; }
   if (!map) {
     map = window.L.map("map", { scrollWheelZoom: false });
@@ -470,18 +473,32 @@ function compsTable(comps) {
   };
   const num = (v, unit = "") => (isNum(v) ? Math.round(v).toLocaleString("en-GB") + unit : "—");
   const compBeds = (c) => expectedBeds(c.rooms, ptype);
+  // energy: this listing's certificate (or the rating entered) and running costs from the energy panel
+  const { home } = current;
+  const en = current.energy;
+  const selfRating = home && home.epc && isNum(home.epc.epc_score) ? (home.epc.epc_rating || bandOf(home.epc.epc_score)) : (L.epcRating || null);
+  const chip = (r) => (r ? `<span class="chip r" style="background:${ratingColour(r)}">${r}</span>` : "—");
+  // a comparable that costs more to run counts in this listing's favour
+  const costD = (v) => {
+    if (!(isNum(v) && en && isNum(en.yearly))) return "";
+    const d = v - en.yearly;
+    return delta(d, `${d >= 0 ? "+" : "−"}${gbp(Math.abs(d))}`, 1);
+  };
 
   const head = '<thead><tr><th>Address</th><th>Sold</th><th class="num">Price</th><th class="num">Today</th>'
     + '<th class="num">Distance</th><th class="num">Area</th>'
     + '<th class="num" title="Land Registry does not record bedrooms: for past sales they are estimated from the EPC\'s habitable-room count">Bedrooms</th>'
-    + '<th class="num">£/m² today</th></tr></thead>';
+    + '<th class="num">£/m² today</th><th>EPC</th><th class="num">Running costs /yr</th><th class="num">At potential /yr</th></tr></thead>';
   const self = '<tr class="this">'
     + `<td>This listing${L.address ? `: ${esc(titleCase(L.address))}` : ""}</td><td>For sale</td>`
     + `<td class="num">${gbp(L.price)}<span class="d">asking</span></td>`
     + `<td class="num">${gbp(pr.p50)}<span class="d">predicted</span></td><td class="num">—</td>`
     + `<td class="num">${num(area, " m²")}${area && notes.imputedFloorArea ? est : ""}</td>`
     + `<td class="num">${beds ?? "—"}${isNum(beds) && bedsEstimated ? est : ""}</td>`
-    + `<td class="num">${askM2 ? gbp(askM2) : "—"}<span class="d">asking</span></td></tr>`;
+    + `<td class="num">${askM2 ? gbp(askM2) : "—"}<span class="d">asking</span></td>`
+    + `<td>${chip(selfRating)}${selfRating && !home?.epc ? est : ""}</td>`
+    + `<td class="num">${en && isNum(en.yearly) ? gbp(en.yearly) : "—"}${en && en.typical ? est : ""}</td>`
+    + `<td class="num">${en && isNum(en.yearlyPot) ? gbp(en.yearlyPot) : "—"}</td></tr>`;
   const body = comps.map((c) => {
     const m2 = isNum(c.floorArea) && c.floorArea ? c.priceToday / c.floorArea : null;
     const b = compBeds(c);
@@ -492,7 +509,9 @@ function compsTable(comps) {
       + `<td class="num">${c.dist.toFixed(2)} km</td>`
       + `<td class="num">${num(c.floorArea, " m²")}${dArea}</td>`
       + `<td class="num">${isNum(b) ? b : "—"}${dBeds}</td>`
-      + `<td class="num">${m2 ? gbp(m2) : "—"}${pctD(m2, askM2, "vs asking")}</td></tr>`;
+      + `<td class="num">${m2 ? gbp(m2) : "—"}${pctD(m2, askM2, "vs asking")}</td>`
+      + `<td>${chip(c.epcNow ? c.epcNow.rating : c.epcRating)}</td>`
+      + `<td class="num">${gbp(c.cost)}${costD(c.cost)}</td><td class="num">${gbp(c.costPot)}</td></tr>`;
   });
   // median of the comparables, for a one-line summary against this listing
   const med = (f) => { const v = comps.map(f).filter(isNum); return v.length ? median(v) : null; };
@@ -500,11 +519,16 @@ function compsTable(comps) {
   const mArea = med((c) => c.floorArea);
   const mBeds = med(compBeds);
   const mM2 = med((c) => (isNum(c.floorArea) && c.floorArea ? c.priceToday / c.floorArea : NaN));
+  const mScore = med((c) => (c.epcNow ? c.epcNow.score : NaN));
+  const mCost = med((c) => (isNum(c.cost) ? c.cost : NaN));
+  const mCostPot = med((c) => (isNum(c.costPot) ? c.costPot : NaN));
   const summary = '<tr class="summary"><td>Median of these sales</td><td></td><td></td>'
     + `<td class="num">${gbp(mToday)}${pctD(mToday, L.price, "vs asking")}</td><td></td>`
     + `<td class="num">${num(mArea, " m²")}${isNum(mArea) && area ? delta(mArea - area, `${signed(mArea - area)} m²`, -1) : ""}</td>`
     + `<td class="num">${isNum(mBeds) ? mBeds : "—"}${isNum(mBeds) && isNum(beds) ? delta(mBeds - beds, signed(mBeds - beds, Number.isInteger(mBeds) ? 0 : 1), -1) : ""}</td>`
-    + `<td class="num">${mM2 ? gbp(mM2) : "—"}${pctD(mM2, askM2, "vs asking")}</td></tr>`;
+    + `<td class="num">${mM2 ? gbp(mM2) : "—"}${pctD(mM2, askM2, "vs asking")}</td>`
+    + `<td>${isNum(mScore) ? chip(bandOf(mScore)) : "—"}</td>`
+    + `<td class="num">${gbp(mCost)}${costD(mCost)}</td><td class="num">${gbp(mCostPot)}</td></tr>`;
   return `<table class="comps">${head}<tbody>${self}${body.join("")}${summary}</tbody></table>`;
 }
 
@@ -581,6 +605,19 @@ function renderContext(loc) {
       vsRegion("brownfield_dwellings_2km", x.brownfield_dwellings_2km || 0, null, fmt0))
     + kpi("Nearest station", km(x.dist_station_km), "", vsRegion("dist_station_km", x.dist_station_km, "low", km))
     + kpi("Distance to Oxford centre", km(x.dist_centre_km), "", vsRegion("dist_centre_km", x.dist_centre_km, null, km)) + "</div>";
+  const en = loc.en;
+  if (en && isNum(en[0])) {
+    const score = (v) => (isNum(v) ? `${Math.round(v)} (${bandOf(v)})` : "—");
+    const money = (v) => (isNum(v) ? gbp(v) : "—");
+    const money2 = (v) => (isNum(v) ? `£${v.toFixed(2)}` : "—");
+    html += `<h4>Energy efficiency nearby</h4><div class="kpis">`
+      + kpi("Typical EPC score", score(en[0]), `middle of ${fmt0(en[4])} certified homes within 500 m`, vsRegion("epc_score_500m", en[0], "high", score))
+      + kpi("Rated C or better", pct(en[1]), "share of those homes", vsRegion("epc_c_share_500m", en[1], "high", pct))
+      + kpi("Typical running costs", isNum(en[2]) ? `${money(en[2])}/yr` : "—", "heating, hot water and lighting", vsRegion("energy_cost_500m", en[2], "low", money))
+      + kpi("Running costs per m²", isNum(en[3]) ? `${money2(en[3])}/yr` : "—", "allows for size", vsRegion("energy_cost_m2_500m", en[3], "low", money2))
+      + "</div><p class=\"hint\">From each home's latest energy certificate, with running costs at today's fuel prices. "
+      + "Running costs depend on size as well as efficiency; the per-m² figure allows for that.</p>";
+  }
   if (ctxStats) {
     html += `<p class="hint">Comparisons are with all Oxfordshire homes sold since ${salesFrom()} (each postcode weighted by its number of homes); “typical” is the middle home. `
       + "The tick marks the middle of Oxfordshire. Green means better than most, red worse than most; grey bars are neither good nor bad in themselves.</p>";

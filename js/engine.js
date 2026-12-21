@@ -232,6 +232,8 @@ export class Engine {
       f: rec.f.map((v) => (v === null ? NaN : v)), k: rec.k.map((v) => (v === null ? NaN : v)),
       kt: (rec.kt || []).map((a) => a.map((v) => (v === null ? NaN : v))),
       pcf: Object.fromEntries(this.meta.pc_features.map((name, i) => [name, rec.f[i] === null ? NaN : rec.f[i]])),
+      // energy efficiency of homes within 500 m: [median EPC score, share C or better, median £/yr, median £/m²/yr, n]
+      en: rec.en ? rec.en.map((v) => (v === null ? NaN : v)) : null,
     };
   }
 
@@ -584,7 +586,7 @@ export class Engine {
     return c.sort((a, b) => a.sim - b.sim).slice(0, k).map(({ s, dist, sim }) => {
       const today = s.price * this.hpiFactor(s.lad, s.type, s.date, this.asOf);
       return {
-        date: s.date, address: s.home.address, postcode: s.postcode, price: s.price, priceToday: today, dist,
+        date: s.date, address: s.home.address, home: s.home, postcode: s.postcode, price: s.price, priceToday: today, dist,
         floorArea: s.epc.floor_area, rooms: s.epc.habitable_rooms, epcRating: s.epc.epc_rating, newBuild: s.nb,
         lat: s.lat, lon: s.lon, perM2: isNum(s.epc.floor_area) ? today / s.epc.floor_area : null, similarity: sim,
       };

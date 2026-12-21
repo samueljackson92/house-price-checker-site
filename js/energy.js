@@ -16,7 +16,7 @@ const gbp = (v) => (isNum(v) ? "£" + Math.round(v).toLocaleString("en-GB") : "�
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const monthYear = (days) => daysToDate(days).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
 const sum = (o) => Object.values(o).reduce((a, v) => a + (isNum(v) ? v : 0), 0);
-const bandOf = (score) => (BANDS.find(([, lo]) => score >= lo) || BANDS[BANDS.length - 1])[0];
+export const bandOf = (score) => (BANDS.find(([, lo]) => score >= lo) || BANDS[BANDS.length - 1])[0];
 const signed = (v) => (v >= 0 ? "+" : "−") + gbp(Math.abs(v));
 const nowrap = (s) => `<span class="nw">${s}</span>`;
 
@@ -55,7 +55,31 @@ function ratingBar(cur, pot) {
     + `${pot ? ", potential " + pot.score + " (" + bandOf(pot.score) + ")" : ""}">${BANDS.map(row).join("")}</div>`;
 }
 
-// Returns {monthly, typical, savingMonthly} for the mortgage panel (null if nothing is known).
+// Running costs (heating + hot water + lighting) of home `i`'s latest certificate in an energy file, now and at
+// its potential rating, at today's fuel prices; null if it has no certificate.
+export function certCosts(engine, f, i) {
+  if (!f || !f.has[i]) return null;
+  const k = engine.energyPriceFactor(f.d[i]);
+  const now = f.hc[i] + f.wc[i] + f.lc[i];
+  const pot = f.hcp[i] + f.wcp[i] + f.lcp[i];
+  return { now: isNum(now) ? now * k : null, pot: isNum(pot) ? pot * k : null };
+}
+
+// Each comparable's latest certificate: rating and running costs (c.epcNow, c.cost, c.costPot).
+export async function attachComparableEnergy(engine, comps) {
+  await Promise.all(comps.map(async (c) => {
+    const h = c.home;
+    c.epcNow = h && h.epc && isNum(h.epc.epc_score) ? { rating: h.epc.epc_rating || bandOf(h.epc.epc_score), score: h.epc.epc_score } : null;
+    const cc = h ? certCosts(engine, await engine.energyFile(h.out), h.i) : null;
+    c.cost = cc ? cc.now : null;
+    c.costPot = cc ? cc.pot : null;
+  }));
+  return comps;
+}
+
+export const ratingColour = (r) => (BANDS.find((b) => b[0] === r) || [null, null, "#9c9c9c"])[2];
+
+// Returns {monthly, typical, savingMonthly, yearly, yearlyPot} for the mortgage and comparables (null if unknown).
 export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
   const en = await engine.energyOf(home);
   const cert = home && home.epc && isNum(home.epc.epc_score) ? home.epc : null;
@@ -127,7 +151,7 @@ export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
         + "sales, not a promise that the work adds this value. The 10-year value is the price change plus ten years of lower bills; "
         + "it doesn't include the cost of the work. The certificate's recommendations and an installer's quote show what's involved.</p>";
     }
-    result = { monthly: now / 12, typical: false, savingMonthly: now > pot ? (now - pot) / 12 : 0 };
+    result = { monthly: now / 12, typical: false, savingMonthly: now > pot ? (now - pot) / 12 : 0, yearly: now, yearlyPot: pot };
   } else {
     const typ = nearCosts.length >= 5 ? median(nearCosts) : null;
     const rating = L.epcRating || null;
@@ -139,7 +163,7 @@ export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
       + (typ ? `<p>${sizeMatched ? "Similar-sized homes" : "Homes"} within 1 km typically cost about <strong>${gbp(typ)}/yr</strong> to heat and light at today's prices `
         + `(median of ${nearCosts.length}).</p>` : "")
       + "</div>";
-    if (typ) result = { monthly: typ / 12, typical: true, savingMonthly: 0 };
+    if (typ) result = { monthly: typ / 12, typical: true, savingMonthly: 0, yearly: typ, yearlyPot: null };
   }
 
   // comparison with nearby homes
