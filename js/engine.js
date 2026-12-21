@@ -10,6 +10,8 @@ const DAY = 86400000;
 const RATING_NUM = { A: 7, B: 6, C: 5, D: 4, E: 3, F: 2, G: 1 };
 export const EPC_FIELDS = ["epc_rating_num", "epc_score", "epc_potential", "build_year", "built_form", "mains_gas"];
 const MORTGAGE_TERM_YEARS = 25;
+// Comparables: one habitable room of difference ~ 13% size difference or 375 m (same as predict.py)
+const ROOM_PENALTY = 0.25;
 
 const toDays = (iso) => Math.round(Date.parse(iso + "T00:00:00Z") / DAY);
 export const daysToDate = (d) => new Date(d * DAY);
@@ -432,17 +434,20 @@ export class Engine {
       .filter((s) => s.type === row.property_type && s.date >= since)
       .map((s) => ({ s, dist: distKm(loc.lat, loc.lon, s.lat, s.lon) }))
       .filter((o) => o.dist <= radiusKm);
+    const rooms = isNum(row.habitable_rooms) && row.habitable_rooms ? row.habitable_rooms : null;
     for (const o of c) {
       const sfa = o.s.epc.floor_area;
       const pen = fa ? (isNum(sfa) && sfa > 0 ? Math.abs(Math.log(sfa / fa)) : 0.3) : 0;
-      o.sim = o.dist / radiusKm + (this.asOf - o.s.date) / 30.4 / months + pen * 2;
+      const sr = o.s.epc.habitable_rooms;
+      const roomPen = rooms ? (isNum(sr) ? Math.min(Math.abs(sr - rooms) * ROOM_PENALTY, 4 * ROOM_PENALTY) : ROOM_PENALTY) : 0;
+      o.sim = o.dist / radiusKm + (this.asOf - o.s.date) / 30.4 / months + pen * 2 + roomPen;
     }
-    return c.sort((a, b) => a.sim - b.sim).slice(0, k).map(({ s, dist }) => {
+    return c.sort((a, b) => a.sim - b.sim).slice(0, k).map(({ s, dist, sim }) => {
       const today = s.price * this.hpiFactor(s.lad, s.type, s.date, this.asOf);
       return {
         date: s.date, address: s.home.address, postcode: s.postcode, price: s.price, priceToday: today, dist,
         floorArea: s.epc.floor_area, rooms: s.epc.habitable_rooms, epcRating: s.epc.epc_rating, newBuild: s.nb,
-        lat: s.lat, lon: s.lon, perM2: isNum(s.epc.floor_area) ? today / s.epc.floor_area : null,
+        lat: s.lat, lon: s.lon, perM2: isNum(s.epc.floor_area) ? today / s.epc.floor_area : null, similarity: sim,
       };
     }).sort((a, b) => a.dist - b.dist);
   }

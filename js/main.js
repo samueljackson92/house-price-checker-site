@@ -319,9 +319,12 @@ function renderComps(comps, loc) {
     el.innerHTML = "<p>No sales of the same type within 1.5 km in the last two years.</p>";
   } else {
     const rows = comps.map((c) => `<tr><td>${esc(titleCase(c.address))}</td><td>${monthYear(c.date)}</td><td class="num">${gbp(c.price)}</td>`
-      + `<td class="num">${gbp(c.priceToday)}</td><td class="num">${c.dist.toFixed(2)} km</td><td class="num">${isNum(c.floorArea) ? Math.round(c.floorArea) + " m²" : ""}</td></tr>`);
-    el.innerHTML = `<table><thead><tr><th>Address</th><th>Sold</th><th class="num">Price</th><th class="num">Today</th><th class="num">Distance</th><th class="num">Area</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
-      + "<p class=\"hint\">“Today” moves each sale price with the house price index for its district and type.</p>";
+      + `<td class="num">${gbp(c.priceToday)}</td><td class="num">${c.dist.toFixed(2)} km</td><td class="num">${isNum(c.floorArea) ? Math.round(c.floorArea) + " m²" : ""}</td>`
+      + `<td class="num">${isNum(c.rooms) ? c.rooms : ""}</td></tr>`);
+    el.innerHTML = `<table><thead><tr><th>Address</th><th>Sold</th><th class="num">Price</th><th class="num">Today</th><th class="num">Distance</th><th class="num">Area</th><th class="num" title="Habitable rooms (bedrooms + living rooms) from the EPC">Rooms</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+      + `<p class="hint">The 10 most similar sales of the same type within 1.5 km in the last two years, weighing distance, how recent, `
+      + `floor area and number of rooms${isNum(current.row.habitable_rooms) ? ` (this home: ${current.row.habitable_rooms} habitable rooms, i.e. bedrooms + living rooms)` : ""}. `
+      + "“Today” moves each sale price with the house price index for its district and type.</p>";
   }
   if (!window.L) { $("map").textContent = "Map unavailable."; return; }
   if (!map) {
