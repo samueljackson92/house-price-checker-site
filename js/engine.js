@@ -454,7 +454,7 @@ export class Engine {
     const groupOf = {};
     for (const [g, fs] of Object.entries(this.meta.groups)) for (const f of fs) groupOf[f] = g;
     const contributions = this.F.map((f, i) => ({
-      feature: f, label: this.meta.labels[f] || f, group: groupOf[f], value: x[i], logEffect: phi[i],
+      feature: f, label: this.meta.labels[f] || f, description: (this.meta.descriptions || {})[f] || "", group: groupOf[f], value: x[i], logEffect: phi[i],
       pctEffect: (Math.exp(phi[i]) - 1) * 100,
     })).sort((a, b) => Math.abs(b.logEffect) - Math.abs(a.logEffect));
     const g = {};

@@ -5,7 +5,7 @@ import { FORM_DEFAULTS, clearState, loadState, readForm, saveState, toListing, w
 import { titleCase } from "./text.js";
 
 const C = { blue: "#257de0", blueLight: "#b6d5f8", blueDark: "#1757ac", orange: "#f47230", red: "#ec4647",
-  grey: "#9c9c9c", green: "#00b894" };
+  grey: "#9c9c9c", green: "#00b894", up: "#1a9e6a" };
 const TYPE_NAMES = { D: "Detached", S: "Semi-detached", T: "Terraced", F: "Flat / maisonette" };
 const DATA = "data/";
 const $ = (id) => document.getElementById(id);
@@ -261,8 +261,8 @@ function renderDrivers(pr) {
       { data: { values: vals }, mark: { type: "bar", cornerRadius: 4, height: 18 },
         encoding: {
           y: { field: "group", type: "nominal", title: null, sort: { field: "gbpEffect", order: "descending" }, axis: { labelLimit: 220 } },
-          x: { field: "gbpEffect", type: "quantitative", title: `Effect vs an average ${engine.meta.region} sale (£)`, axis: { format: "~s" } },
-          color: { field: "sign", scale: { domain: ["Raises", "Lowers"], range: [C.blue, C.red] }, legend: { title: null, orient: "top" } },
+          x: { field: "gbpEffect", type: "quantitative", title: "Effect vs an average sale (£)", axis: { format: "~s" } },
+          color: { field: "sign", scale: { domain: ["Raises", "Lowers"], range: [C.up, C.red] }, legend: { title: null, orient: "top" } },
           tooltip: [{ field: "group", title: " " }, { field: "gbpEffect", title: "£", format: "+,.0f" }, { field: "pctEffect", title: "%", format: "+.1f" }] } },
       { data: { values: [{ x: 0 }] }, mark: { type: "rule", color: "#cccccc" }, encoding: { x: { field: "x", type: "quantitative" } } },
     ],
@@ -298,13 +298,29 @@ function fmtValue(f, v) {
   if (LOG_RATIO.has(f)) return `${v >= 0 ? "+" : ""}${Math.round((Math.exp(v) - 1) * 100)}%`;
   if (f in CODES) return CODES[f][v] ?? String(v);
   if (["lat", "lon", "rot_a", "rot_b"].includes(f)) return v.toFixed(4);
+  if (f === "build_year") return `c. ${Math.round(v)}`;
+  if (f === "sale_t") {  // years since 2000
+    const y = Math.floor(v);
+    return new Date(Date.UTC(2000 + y, Math.min(11, Math.round((v - y) * 12)), 1))
+      .toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+  }
   return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
 }
 
+// Effects are coloured by direction: green raises the estimate, red lowers it.
 function renderFeatureTable(pr) {
-  const rows = pr.contributions.map((c) => `<tr><td>${esc(c.label)}</td><td>${esc(c.group)}</td><td>${esc(fmtValue(c.feature, c.value))}</td>`
-    + `<td class="num">${c.pctEffect >= 0 ? "+" : ""}${c.pctEffect.toFixed(1)}%</td></tr>`);
-  $("featTable").innerHTML = `<table><thead><tr><th>Feature</th><th>Group</th><th>Value</th><th class="num">Effect</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const rows = pr.contributions.map((c) => {
+    const p = Math.round(c.pctEffect * 10) / 10;
+    const cls = p > 0 ? "pos" : p < 0 ? "neg" : "zero";
+    return `<tr><td class="feat">${esc(c.label)}<span class="sub">${esc(c.description)}</span></td>`
+      + `<td>${esc(fmtValue(c.feature, c.value))}</td>`
+      + `<td class="num effect ${cls}">${p > 0 ? "+" : p < 0 ? "−" : "±"}${Math.abs(p).toFixed(1)}%</td>`
+      + `<td class="desc">${esc(c.description)}</td></tr>`;
+  });
+  $("featTable").innerHTML = '<table class="features"><thead><tr><th>Feature</th><th>Value</th><th class="num">Effect</th>'
+    + `<th class="desc">Description</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+    + '<p class="hint"><span class="good">Green</span> effects raise the estimate and <span class="bad">red</span> ones lower it, '
+    + "compared with an average sale.</p>";
 }
 
 function renderNotInModel(L) {
