@@ -61,6 +61,17 @@ export function expectedRooms(beds, ptype) {
 }
 
 // Inverse of expectedRooms: bedrooms implied by an EPC habitable-room count (Land Registry has no bedroom count)
+// The built form the listing states wins over the EPC's or the neighbours'. A plain "terraced" listing keeps a
+// terrace form from the EPC (end or mid), and becomes Mid-Terrace if the EPC says otherwise.
+const TERRACE_FORMS = new Set(["Mid-Terrace", "End-Terrace", "Enclosed Mid-Terrace", "Enclosed End-Terrace"]);
+export function listingBuiltForm(L, ptype, current) {
+  if (L.builtForm) return L.builtForm;
+  if (ptype === "T" && current && !TERRACE_FORMS.has(current)) return "Mid-Terrace";
+  if (ptype === "D" && current && current !== "Detached") return "Detached";
+  if (ptype === "S" && current && current !== "Semi-Detached") return "Semi-Detached";
+  return current ?? null;
+}
+
 export function expectedBeds(rooms, ptype) {
   if (typeof rooms !== "number" || Number.isNaN(rooms) || !rooms) return null;
   return Math.max(0, rooms - (["D", "S"].includes(ptype) && rooms >= 5 ? 2 : 1));
@@ -372,6 +383,7 @@ export class Engine {
       notes.imputedEpc = desc || null;
       if (L.epcRating) row.epc_rating_num = RATING_NUM[L.epcRating] ?? null;
     }
+    row.built_form = listingBuiltForm(L, ptype, row.built_form);
     if (home) {
       const prior = home.sales.filter((s) => s.date < this.today);
       if (prior.length) {

@@ -3,13 +3,14 @@
 import { normPostcode } from "./text.js";
 
 const SUBTYPES = {
-  detached: { type: "D", label: "Detached house" },
-  semi: { type: "S", label: "Semi-detached house" },
-  terraced: { type: "T", label: "Terraced house" },
-  end: { type: "T", label: "End of terrace house" },
-  town: { type: "T", label: "Town house" },
-  bungalow_d: { type: "D", label: "Detached bungalow" },
-  bungalow_s: { type: "S", label: "Semi-detached bungalow" },
+  // builtForm: the EPC built form this choice implies (null: keep the EPC's, or the neighbours')
+  detached: { type: "D", label: "Detached house", builtForm: "Detached" },
+  semi: { type: "S", label: "Semi-detached house", builtForm: "Semi-Detached" },
+  terraced: { type: "T", label: "Terraced house", builtForm: null },
+  end: { type: "T", label: "End of terrace house", builtForm: "End-Terrace" },
+  town: { type: "T", label: "Town house", builtForm: null },
+  bungalow_d: { type: "D", label: "Detached bungalow", builtForm: "Detached" },
+  bungalow_s: { type: "S", label: "Semi-detached bungalow", builtForm: "Semi-Detached" },
   flat: { type: "F", label: "Flat" },
   maisonette: { type: "F", label: "Maisonette" },
 };
@@ -56,7 +57,7 @@ export function toListing(raw) {
   return {
     listing: {
       price, postcode, house, street: raw.street || "", address: [house, raw.street].filter(Boolean).join(", "),
-      type: sub.type, subtypeLabel: sub.label, beds: Math.round(beds), baths: num(raw.baths),
+      type: sub.type, subtypeLabel: sub.label, builtForm: sub.builtForm || null, beds: Math.round(beds), baths: num(raw.baths),
       receptions: num(raw.receptions), floorArea: sqm ? Math.round(sqm * 10) / 10 : null,
       tenure: raw.tenure || "", epcRating: raw.epc || "", plot: num(raw.plot), parking: raw.parking || "",
       garden: raw.garden || "", newBuild: !!raw.newBuild, shared: !!raw.shared, retirement: !!raw.retirement,

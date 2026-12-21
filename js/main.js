@@ -599,7 +599,13 @@ async function renderHistory() {
   if (!series) {
     try { series = await (await fetch(DATA + "series.json")).json(); } catch { return; }
   }
-  const s = series.hpi[`${loc.ladIdx}${row.property_type}`] || series.hpi[`${loc.ladIdx}ALL`] || [];
+  // From 2012, or earlier if this home sold before then, so its sales sit on the line; both charts share the range.
+  const sales = home ? home.sales.map((x) => ({ date: daysToDate(x.date).toISOString().slice(0, 10), price: x.price })) : [];
+  const first = sales.reduce((a, x) => (x.date < a ? x.date : a), "2012-01-01");
+  const start = `${Math.max(1995, Number(first.slice(0, 4)) - 1)}-01`;
+  const s = (series.hpi[`${loc.ladIdx}${row.property_type}`] || series.hpi[`${loc.ladIdx}ALL`] || []).filter(([m]) => m >= start);
+  const end = s.length ? s[s.length - 1][0] + "-01" : null;
+  const xDomain = { scale: { domain: [start + "-01", end] } };
   const vals = s.map(([m, p, proj]) => ({ month: m + "-01", price: p, status: proj ? "Projected" : "Published" }));
   // join published and projected lines
   const firstProj = vals.findIndex((v) => v.status === "Projected");
@@ -607,22 +613,24 @@ async function renderHistory() {
   const layers = [{
     data: { values: vals }, mark: { type: "line", strokeWidth: 2 },
     encoding: {
-      x: { field: "month", type: "temporal", title: null },
-      y: { field: "price", type: "quantitative", title: `Average ${TYPE_NAMES[row.property_type].toLowerCase()} price, ${titleCase(loc.district)}`, axis: { format: "~s" }, scale: { zero: false } },
+      x: { field: "month", type: "temporal", title: null, ...xDomain },
+      y: { field: "price", type: "quantitative", title: null, axis: { format: "~s", labelExpr: "'£' + datum.label" }, scale: { zero: false } },
       color: { field: "status", scale: { domain: ["Published", "Projected"], range: [C.blue, C.orange] }, legend: { title: null, orient: "top" } },
       tooltip: [{ field: "month", type: "temporal", format: "%b %Y" }, { field: "price", title: "Average £", format: ",.0f" }],
     },
   }];
-  if (home && home.sales.length) {
-    layers.push({ data: { values: home.sales.map((x) => ({ date: daysToDate(x.date).toISOString().slice(0, 10), price: x.price })) },
+  if (sales.length) {
+    layers.push({ data: { values: sales },
       mark: { type: "point", filled: true, size: 90, color: C.blueDark, shape: "diamond" },
       encoding: { x: { field: "date", type: "temporal" }, y: { field: "price", type: "quantitative" },
         tooltip: [{ field: "date", type: "temporal", title: "This home sold", format: "%b %Y" }, { field: "price", title: "£", format: ",.0f" }] } });
   }
+  const what = `Average ${TYPE_NAMES[row.property_type].toLowerCase()} price, ${titleCase(loc.district)}`;
+  $("hpiCaption").textContent = sales.length ? `${what}. ◆ marks this home's past sales.` : `${what}.`;
   embed("hpiChart", { height: 220, layer: layers });
   const names = ["Bank Rate", "2-yr fixed", "5-yr fixed"];
   const rv = [];
-  for (const [m, br, r2, r5] of series.rates) [br, r2, r5].forEach((v, i) => { if (v !== null) rv.push({ month: m + "-01", series: names[i], value: v }); });
+  for (const [m, br, r2, r5] of series.rates.filter(([m]) => m >= start)) [br, r2, r5].forEach((v, i) => { if (v !== null) rv.push({ month: m + "-01", series: names[i], value: v }); });
   embed("rateChart", {
     height: 180, data: { values: rv }, mark: { type: "line", strokeWidth: 2 },
     encoding: {
