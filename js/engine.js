@@ -1,0 +1,449 @@
+// Everything after the data pipeline, in the browser: locate a postcode, list its homes, build the model's input
+// row and predict. Mirrors Predictor (src/hpt/model/predict.py) so the site gives the same numbers as the Python app.
+// Works in the browser and in Node: pass a loader(path) -> Promise<json>.
+
+import { Booster } from "./gbm.js";
+import { looksLikeHouse, normAddress, normPostcode, outcode } from "./text.js";
+
+const TYPES = "DSTF";
+const DAY = 86400000;
+const RATING_NUM = { A: 7, B: 6, C: 5, D: 4, E: 3, F: 2, G: 1 };
+export const EPC_FIELDS = ["epc_rating_num", "epc_score", "epc_potential", "build_year", "built_form", "mains_gas"];
+const MORTGAGE_TERM_YEARS = 25;
+
+const toDays = (iso) => Math.round(Date.parse(iso + "T00:00:00Z") / DAY);
+export const daysToDate = (d) => new Date(d * DAY);
+export const daysToIso = (d) => daysToDate(d).toISOString().slice(0, 10);
+
+function addMonths(days, n) {
+  const d = daysToDate(days);
+  return Math.round(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, d.getUTCDate()) / DAY);
+}
+
+// Distance in km, same flat-earth formula as the Python code (fine at these scales).
+export function distKm(lat1, lon1, lat2, lon2) {
+  const r = Math.PI / 180;
+  const dlat = (lat2 - lat1) * r;
+  const dlon = (lon2 - lon1) * r * Math.cos(lat1 * r);
+  return 6371 * Math.sqrt(dlat * dlat + dlon * dlon);
+}
+
+export function median(vals) {
+  const v = vals.slice().sort((a, b) => a - b);
+  const n = v.length;
+  if (!n) return NaN;
+  return n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+}
+
+// pandas Series.mode().iloc[0]: most frequent value, ties broken by the smallest value.
+function mode(vals) {
+  const counts = new Map();
+  for (const v of vals) counts.set(v, (counts.get(v) || 0) + 1);
+  let best = null;
+  let bestN = -1;
+  for (const [v, n] of counts) {
+    if (n > bestN || (n === bestN && v < best)) { best = v; bestN = n; }
+  }
+  return best;
+}
+
+export function monthlyPayment(principal, ratePct, years = MORTGAGE_TERM_YEARS) {
+  const r = ratePct / 100 / 12;
+  const n = years * 12;
+  return r > 0 ? (principal * r) / (1 - (1 + r) ** -n) : principal / n;
+}
+
+export function expectedRooms(beds, ptype) {
+  if (!beds) return null;
+  return beds + (["D", "S"].includes(ptype) && beds >= 3 ? 2 : 1);
+}
+
+const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
+
+export class Engine {
+  static async create(load) {
+    const [meta, index, point, q10, q90] = await Promise.all(
+      ["meta.json", "index.json", "model_point.json", "model_q10.json", "model_q90.json"].map((p) => load(p)));
+    return new Engine(load, meta, index, new Booster(point), new Booster(q10), new Booster(q90));
+  }
+
+  constructor(load, meta, index, point, q10, q90) {
+    this.load = load;
+    this.meta = meta;
+    this.index = index;
+    this.point = point;
+    this.q10 = q10;
+    this.q90 = q90;
+    this.F = meta.features;
+    this.fi = Object.fromEntries(this.F.map((f, i) => [f, i]));
+    this.asOf = toDays(meta.as_of);
+    this.today = toDays(meta.predict_date);
+    this.pcCache = new Map();
+    this.homeCache = new Map();
+    const h = meta.hpi;
+    const s = new Date(h.start + "T00:00:00Z");
+    this.hpiStart = s.getUTCFullYear() * 12 + s.getUTCMonth();
+    const l = new Date(h.latest + "T00:00:00Z");
+    this.hpiLatest = l.getUTCFullYear() * 12 + l.getUTCMonth();
+  }
+
+  // ---- data files ------------------------------------------------------------------------------------
+  async postcodeFile(out) {
+    if (!this.index[out]) return {};
+    if (!this.pcCache.has(out)) this.pcCache.set(out, this.load(`pc/${out}.json`).catch(() => ({})));
+    return this.pcCache.get(out);
+  }
+
+  async homesFile(out) {
+    if (!this.index[out] || !this.index[out].n_homes) return null;
+    if (!this.homeCache.has(out)) {
+      this.homeCache.set(out, this.load(`homes/${out}.json`).then((doc) => this.unpackHomes(out, doc)).catch(() => null));
+    }
+    return this.homeCache.get(out);
+  }
+
+  unpackHomes(out, doc) {
+    const bf = this.meta.categorical.built_form;
+    const pcs = doc.pcs.map(([pc, lat, lon]) => ({ pc, lat, lon }));
+    const H = doc.homes;
+    const homes = H.pc.map((pi, i) => ({
+      i, out, postcode: pcs[pi].pc, lat: pcs[pi].lat, lon: pcs[pi].lon, saon: H.saon[i], paon: H.paon[i],
+      street: H.street[i], lad: H.lad[i], address: normAddress(H.saon[i], H.paon[i], H.street[i]), sales: [],
+    }));
+    const S = doc.sales;
+    const E = doc.epc;
+    const sales = S.h.map((hi, j) => {
+      const home = homes[hi];
+      const ep = {
+        floor_area: E.fa[j], habitable_rooms: E.hr[j], epc_rating_num: E.rn[j], epc_score: E.sc[j],
+        epc_potential: E.po[j], build_year: E.by[j], built_form: E.bf[j] >= 0 ? bf[E.bf[j]] : null,
+        built_form_raw: E.bf[j], mains_gas: E.mg[j], floor_level: E.fl[j], epc_rating: E.r[j] === "-" ? null : E.r[j],
+      };
+      const s = {
+        home, date: S.d[j], price: S.p[j], type: S.t[j], nb: S.nb[j], lh: S.lh[j], lat: home.lat, lon: home.lon,
+        postcode: home.postcode, lad: home.lad, epc: ep, hasEpc: ep.epc_rating_num !== null || ep.floor_area !== null,
+      };
+      home.sales.push(s);
+      return s;
+    });
+    for (const home of homes) {
+      home.sales.sort((a, b) => a.date - b.date);
+      // EPC fields of the certificate matched to the home's most recent sale that has one
+      const withEpc = home.sales.filter((s) => s.hasEpc);
+      home.epc = withEpc.length ? withEpc[withEpc.length - 1].epc : null;
+      home.last = home.sales[home.sales.length - 1];
+    }
+    return { homes, sales };
+  }
+
+  // Outcodes whose postcodes come within `km` of a point.
+  outcodesNear(lat, lon, km) {
+    const outs = [];
+    for (const [out, v] of Object.entries(this.index)) {
+      if (!v.bbox) continue;
+      const [la0, lo0, la1, lo1] = v.bbox;
+      const cl = Math.min(Math.max(lat, la0), la1);
+      const co = Math.min(Math.max(lon, lo0), lo1);
+      if (distKm(lat, lon, cl, co) <= km + 0.2) outs.push(out);
+    }
+    return outs;
+  }
+
+  async salesNear(lat, lon, km) {
+    const files = await Promise.all(this.outcodesNear(lat, lon, km).map((o) => this.homesFile(o)));
+    const out = [];
+    for (const f of files) {
+      if (!f) continue;
+      for (const s of f.sales) if (s.lat !== null) out.push(s);
+    }
+    return out;
+  }
+
+  // ---- locating -------------------------------------------------------------------------------------
+  async locate(postcodeText) {
+    const pc = normPostcode(postcodeText);
+    if (!pc) return { error: "invalid" };
+    const file = await this.postcodeFile(outcode(pc));
+    let rec = file[pc];
+    let via = null;
+    if (!rec) {
+      // not in our data (new or outside the region): ask postcodes.io where it is, then use the nearest postcode
+      const geo = await this.geocode(pc);
+      if (!geo) return { error: this.index[outcode(pc)] ? "unknown" : "outside", postcode: pc };
+      const near = await this.nearestPostcode(geo.lat, geo.lon, 0.5);
+      if (!near) return { error: "outside", postcode: pc };
+      rec = near.rec;
+      via = { postcode: near.pc, dist: near.d };
+    }
+    const lad = this.meta.lads[rec.lad];
+    return {
+      postcode: via ? via.postcode : pc, entered: pc, via, lat: rec.ll[0], lon: rec.ll[1], ladIdx: rec.lad, lad,
+      district: this.meta.district_names[rec.lad], lsoa: rec.lsoa, imd: rec.imd, terminated: !!rec.t,
+      f: rec.f.map((v) => (v === null ? NaN : v)), k: rec.k.map((v) => (v === null ? NaN : v)),
+      pcf: Object.fromEntries(this.meta.pc_features.map((name, i) => [name, rec.f[i] === null ? NaN : rec.f[i]])),
+    };
+  }
+
+  async geocode(pc) {
+    if (typeof fetch === "undefined") return null;
+    try {
+      const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`);
+      if (!r.ok) {
+        const t = await fetch(`https://api.postcodes.io/terminated_postcodes/${encodeURIComponent(pc)}`);
+        if (!t.ok) return null;
+        const j = await t.json();
+        return j.result && j.result.latitude ? { lat: j.result.latitude, lon: j.result.longitude } : null;
+      }
+      const j = await r.json();
+      return j.result && j.result.latitude ? { lat: j.result.latitude, lon: j.result.longitude } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async nearestPostcode(lat, lon, maxKm) {
+    let best = null;
+    for (const out of this.outcodesNear(lat, lon, maxKm)) {
+      const file = await this.postcodeFile(out);
+      for (const [pc, rec] of Object.entries(file)) {
+        const d = distKm(lat, lon, rec.ll[0], rec.ll[1]);
+        if (d <= maxKm && (!best || d < best.d)) best = { pc, rec, d };
+      }
+    }
+    return best;
+  }
+
+  // Land Registry homes in a postcode, sorted by address.
+  async homesIn(postcode) {
+    const f = await this.homesFile(outcode(postcode));
+    return f ? f.homes.filter((h) => h.postcode === postcode) : [];
+  }
+
+  // Which home the listing is (index into homes) or null. Same rules as Predictor.guess_option.
+  guessHome(homes, house, floorArea) {
+    if (!homes.length) return null;
+    let cand = homes.map((h, i) => i);
+    const first = normAddress((house || "").split(",")[0]);
+    if (looksLikeHouse(first)) {
+      const toks = first.split(" ");
+      const hits = cand.filter((i) => {
+        const set = new Set(homes[i].address.split(" "));
+        return toks.every((t) => set.has(t));
+      });
+      if (!hits.length) return null;
+      if (hits.length === 1) return hits[0];
+      cand = hits;
+    }
+    if (floorArea) {
+      const rel = cand.filter((i) => homes[i].epc && isNum(homes[i].epc.floor_area))
+        .map((i) => [Math.abs(homes[i].epc.floor_area - floorArea) / floorArea, i])
+        .sort((a, b) => a[0] - b[0]);
+      if (rel.length && rel[0][0] <= 0.05 && (rel.length === 1 || rel[1][0] > 0.1)) return rel[0][1];
+    }
+    return null;
+  }
+
+  // ---- imputation -----------------------------------------------------------------------------------
+  async imputeFloorArea(lat, lon, ptype, beds, newBuild) {
+    const since = addMonths(this.asOf, -96);
+    const sales = (await this.salesNear(lat, lon, 5.0)).filter(
+      (s) => s.type === ptype && isNum(s.epc.floor_area) && s.date >= since);
+    const d = sales.map((s) => distKm(lat, lon, s.lat, s.lon));
+    const rooms = expectedRooms(beds, ptype);
+    for (const [radius, tol, nbOnly] of [[1.0, 0, true], [2.0, 0, false], [3.0, 1, false], [5.0, 1, false]]) {
+      if (nbOnly && !newBuild) continue;
+      const pick = sales.filter((s, i) => d[i] <= radius
+        && (rooms === null || (isNum(s.epc.habitable_rooms) && Math.abs(s.epc.habitable_rooms - rooms) <= tol))
+        && (!nbOnly || s.nb === 1));
+      if (pick.length >= 8) {
+        const desc = `median of ${pick.length} ${nbOnly ? "new-build " : ""}sales within ${radius} km`
+          + (rooms ? ` with ${rooms}${tol ? "±1" : ""} habitable rooms` : "");
+        return { value: median(pick.map((s) => s.epc.floor_area)), desc };
+      }
+    }
+    return null;
+  }
+
+  async imputeEpc(lat, lon, postcode, ptype, newBuild) {
+    if (newBuild) {
+      const yr = daysToDate(this.asOf).getUTCFullYear();
+      return {
+        vals: { epc_rating_num: 6, epc_score: 84, epc_potential: 86, build_year: yr, mains_gas: 1,
+          built_form: { D: "Detached", S: "Semi-Detached", T: "Mid-Terrace" }[ptype] || null },
+        desc: "typical new-build values (EPC B, built this year)",
+      };
+    }
+    const near = (await this.salesNear(lat, lon, 0.5)).filter((s) => s.type === ptype && isNum(s.epc.build_year));
+    const samePc = near.filter((s) => s.postcode === postcode);
+    let pool;
+    let how;
+    if (samePc.length >= 3) {
+      pool = samePc;
+      how = `${samePc.length} sales of the same type in ${postcode}`;
+    } else {
+      pool = near.filter((s) => distKm(lat, lon, s.lat, s.lon) <= 0.5);
+      how = `${pool.length} sales of the same type within 500 m`;
+    }
+    if (pool.length < 3) return { vals: {}, desc: "" };
+    const vals = {};
+    const valid = new Set(this.meta.categorical.built_form);
+    for (const f of EPC_FIELDS) {
+      const v = pool.map((s) => s.epc[f]).filter((x) => x !== null && x !== undefined && !(typeof x === "number" && Number.isNaN(x)));
+      if (f === "built_form") {
+        const b = v.filter((x) => valid.has(x));
+        if (b.length) vals[f] = mode(b);
+      } else if (v.length) {
+        vals[f] = median(v);
+      }
+    }
+    return { vals, desc: "typical values from " + how };
+  }
+
+  // ---- price index ----------------------------------------------------------------------------------
+  hpiValue(ladIdx, ptype, days) {
+    const d = daysToDate(days);
+    let m = d.getUTCFullYear() * 12 + d.getUTCMonth();
+    m = Math.min(m, this.hpiLatest) - this.hpiStart;
+    const series = this.meta.hpi.index[`${ladIdx}${ptype}`];
+    let v = series ? series[m] : null;
+    if (v === null || v === undefined) {
+      const all = this.meta.hpi.index[`${ladIdx}ALL`];
+      v = all ? all[m] : null;
+    }
+    return v === null || v === undefined ? NaN : v;
+  }
+
+  hpiFactor(ladIdx, ptype, fromDays, toDays_) {
+    return this.hpiValue(ladIdx, ptype, toDays_) / this.hpiValue(ladIdx, ptype, fromDays);
+  }
+
+  // ---- building the input row (Predictor.build_row) ------------------------------------------------
+  // listing: {type, beds, floorArea (m²), tenure, newBuild, epcRating, house}
+  async buildRow(L, loc, home) {
+    const notes = { imputedFloorArea: null, imputedEpc: null };
+    const ptype = L.type || (home && home.last ? home.last.type : null) || "S";
+    const e = home && home.epc ? home.epc : null;
+    let habitable = e ? e.habitable_rooms : null;
+    if (!isNum(habitable)) habitable = expectedRooms(L.beds, ptype);
+    const homeFa = e && isNum(e.floor_area) ? e.floor_area : null;
+    if (!L.floorArea && homeFa === null) {
+      const fa = await this.imputeFloorArea(loc.lat, loc.lon, L.type || "S", L.beds, L.newBuild);
+      if (fa) notes.imputedFloorArea = fa;
+    }
+    const row = {
+      property_type: ptype,
+      new_build: L.newBuild ? 1 : 0,
+      leasehold: L.tenure ? Number(L.tenure.includes("LEASE") && !L.tenure.includes("SHARE")) : Number(ptype === "F"),
+      floor_area: L.floorArea || homeFa,
+      habitable_rooms: habitable,
+    };
+    if (notes.imputedFloorArea && !row.floor_area) row.floor_area = notes.imputedFloorArea.value;
+    if (e) {
+      for (const c of [...EPC_FIELDS, "floor_level"]) row[c] = e[c];
+      if (!L.floorArea && homeFa !== null) row.floor_area = homeFa;
+    } else {
+      const { vals, desc } = await this.imputeEpc(loc.lat, loc.lon, loc.postcode, ptype, L.newBuild);
+      for (const [k, v] of Object.entries(vals)) if (!(k in row)) row[k] = v;
+      notes.imputedEpc = desc || null;
+      if (L.epcRating) row.epc_rating_num = RATING_NUM[L.epcRating] ?? null;
+    }
+    if (home) {
+      const prior = home.sales.filter((s) => s.date < this.today);
+      if (prior.length) {
+        const last = prior[prior.length - 1];
+        const f = this.hpiFactor(loc.ladIdx, ptype, last.date, this.today);
+        row.log_prev_price_adj = Math.log(last.price * f);
+        row.years_since_prev = (this.today - last.date) / 365.25;
+      }
+    }
+    return { row, notes, x: this.vector(row, loc) };
+  }
+
+  // Model input vector in feature order; categoricals as category index, missing as NaN.
+  vector(row, loc) {
+    const x = new Float64Array(this.F.length).fill(NaN);
+    const cat = this.meta.categorical;
+    const set = (f, v) => { if (f in this.fi) x[this.fi[f]] = v === null || v === undefined ? NaN : Number(v); };
+    for (const [f, v] of Object.entries(row)) {
+      if (f in cat) {
+        const i = cat[f].indexOf(v);
+        set(f, i >= 0 ? i : NaN);
+      } else {
+        set(f, v);
+      }
+    }
+    set("lat", loc.lat);
+    set("lon", loc.lon);
+    this.meta.pc_features.forEach((f, i) => set(f, loc.f[i]));
+    set("district", cat.district.indexOf(loc.district));
+    set("local_price_knn_type", loc.k[TYPES.indexOf(row.property_type)]);
+    for (const [f, v] of Object.entries(this.meta.time_features)) set(f, v);
+    return x;
+  }
+
+  // ---- prediction (Predictor.predict) --------------------------------------------------------------
+  predict(x, loc, ptype, { explain = true } = {}) {
+    const s = this.meta.interval_scale;
+    const p = this.point.predict(x);
+    let lo = this.q10.predict(x);
+    let hi = this.q90.predict(x);
+    lo = p + s * (Math.min(lo, p) - p);
+    hi = p + s * (Math.max(hi, p) - p);
+    const nowF = this.hpiFactor(loc.ladIdx, ptype, toDays(this.meta.ref_month), this.asOf);
+    const gbp = (v) => Math.exp(v) * nowF;
+    const out = { p10: gbp(lo), p50: gbp(p), p90: gbp(hi), nowF, logP: p };
+    if (!explain) return out;
+
+    const phi = this.point.contrib(x);
+    const groupOf = {};
+    for (const [g, fs] of Object.entries(this.meta.groups)) for (const f of fs) groupOf[f] = g;
+    const contributions = this.F.map((f, i) => ({
+      feature: f, label: this.meta.labels[f] || f, group: groupOf[f], value: x[i], logEffect: phi[i],
+      pctEffect: (Math.exp(phi[i]) - 1) * 100,
+    })).sort((a, b) => Math.abs(b.logEffect) - Math.abs(a.logEffect));
+    const g = {};
+    for (const c of contributions) g[c.group] = (g[c.group] || 0) + c.logEffect;
+    const groups = Object.entries(g).map(([group, le]) => ({
+      group, logEffect: le, pctEffect: (Math.exp(le) - 1) * 100, gbpEffect: (Math.exp(p) - Math.exp(p - le)) * nowF,
+    })).sort((a, b) => Math.abs(b.logEffect) - Math.abs(a.logEffect));
+    return { ...out, contributions, groups, baseline: gbp(phi[this.F.length]), rates: this.rateSensitivity(x, nowF) };
+  }
+
+  // Re-predict with mortgage rates and Bank Rate moved by `shift` percentage points (Predictor.rate_sensitivity).
+  rateSensitivity(x, nowF, shifts = [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5]) {
+    const i = this.fi;
+    const baseAff = x[i.affordability];
+    const baseRate = x[i.rate_2y];
+    return shifts.map((s) => {
+      const xs = Float64Array.from(x);
+      for (const c of ["bank_rate", "rate_2y", "rate_5y", "rate_2y_chg_6m", "rate_2y_chg_12m"]) xs[i[c]] += s;
+      if (isNum(baseAff) && isNum(baseRate)) {
+        xs[i.affordability] = (baseAff * monthlyPayment(1, baseRate + s)) / monthlyPayment(1, baseRate);
+      }
+      return { shift: s, p50: Math.exp(this.point.predict(xs)) * nowF };
+    });
+  }
+
+  // ---- comparables (Predictor.comparables) ---------------------------------------------------------
+  async comparables(row, loc, { k = 10, radiusKm = 1.5, months = 24 } = {}) {
+    const since = addMonths(this.asOf, -months);
+    const fa = isNum(row.floor_area) && row.floor_area ? row.floor_area : null;
+    const c = (await this.salesNear(loc.lat, loc.lon, radiusKm))
+      .filter((s) => s.type === row.property_type && s.date >= since)
+      .map((s) => ({ s, dist: distKm(loc.lat, loc.lon, s.lat, s.lon) }))
+      .filter((o) => o.dist <= radiusKm);
+    for (const o of c) {
+      const sfa = o.s.epc.floor_area;
+      const pen = fa ? (isNum(sfa) && sfa > 0 ? Math.abs(Math.log(sfa / fa)) : 0.3) : 0;
+      o.sim = o.dist / radiusKm + (this.asOf - o.s.date) / 30.4 / months + pen * 2;
+    }
+    return c.sort((a, b) => a.sim - b.sim).slice(0, k).map(({ s, dist }) => {
+      const today = s.price * this.hpiFactor(s.lad, s.type, s.date, this.asOf);
+      return {
+        date: s.date, address: s.home.address, postcode: s.postcode, price: s.price, priceToday: today, dist,
+        floorArea: s.epc.floor_area, rooms: s.epc.habitable_rooms, epcRating: s.epc.epc_rating, newBuild: s.nb,
+        lat: s.lat, lon: s.lon, perM2: isNum(s.epc.floor_area) ? today / s.epc.floor_area : null,
+      };
+    }).sort((a, b) => a.dist - b.dist);
+  }
+}

@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>House price checker – Oxfordshire</title>
+  <meta name="description" content="Compare a Rightmove asking price with a model of what similar Oxfordshire homes have sold for.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏠</text></svg>">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="vendor/vega.min.js" defer></script>
+  <script src="vendor/vega-lite.min.js" defer></script>
+  <script src="vendor/vega-embed.min.js" defer></script>
+  <script src="vendor/leaflet/leaflet.js" defer></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>🏠 House price checker</h1>
+    <p class="sub">Compare a Rightmove asking price with what similar homes in <span id="region">Oxfordshire</span> have
+      actually sold for. Copy the details from the listing into the form below.</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <form id="listing" class="card" autocomplete="off" novalidate>
+    <h2>Listing details</h2>
+    <p class="hint">Copy these from the Rightmove page. Fields marked * are required; the rest make the estimate
+      more accurate. Nothing you type leaves your browser (except an unknown postcode, which is looked up on
+      postcodes.io).</p>
+
+    <div class="grid">
+      <label class="span2">Rightmove link <span class="opt">(optional, for your reference)</span>
+        <input name="link" type="url" inputmode="url" placeholder="https://www.rightmove.co.uk/properties/…">
+      </label>
+      <label>Asking price (£) *
+        <input name="price" type="text" inputmode="numeric" placeholder="e.g. 450,000" required>
+      </label>
+      <label>Postcode *
+        <input name="postcode" type="text" placeholder="e.g. OX4 1EU" autocapitalize="characters" required>
+      </label>
+      <label>House number or name
+        <input name="house" type="text" placeholder="e.g. 21 or Ashbrook House">
+      </label>
+      <label>Street
+        <input name="street" type="text" placeholder="e.g. Whitelands Way">
+      </label>
+      <label>Property type *
+        <select name="subtype" required>
+          <option value="detached">Detached house</option>
+          <option value="semi" selected>Semi-detached house</option>
+          <option value="terraced">Terraced house</option>
+          <option value="end">End of terrace house</option>
+          <option value="town">Town house</option>
+          <option value="bungalow_d">Detached bungalow</option>
+          <option value="bungalow_s">Semi-detached bungalow</option>
+          <option value="flat">Flat / apartment</option>
+          <option value="maisonette">Maisonette</option>
+        </select>
+      </label>
+      <label>Bedrooms *
+        <input name="beds" type="number" min="0" max="20" step="1" value="3" required>
+      </label>
+      <label>Bathrooms
+        <input name="baths" type="number" min="0" max="20" step="1">
+      </label>
+      <label>Receptions
+        <input name="receptions" type="number" min="0" max="20" step="1">
+      </label>
+      <label>Floor area <span class="opt">(from the floorplan)</span>
+        <span class="with-unit">
+          <input name="area" type="number" min="0" step="any" placeholder="leave blank if not shown">
+          <select name="areaUnit" aria-label="Floor area unit">
+            <option value="sqft">sq ft</option>
+            <option value="sqm">m²</option>
+          </select>
+        </span>
+      </label>
+      <label>Tenure
+        <select name="tenure">
+          <option value="">Not stated</option>
+          <option value="FREEHOLD">Freehold</option>
+          <option value="LEASEHOLD">Leasehold</option>
+          <option value="SHARE_OF_FREEHOLD">Share of freehold</option>
+        </select>
+      </label>
+      <label>EPC rating <span class="opt">(if shown)</span>
+        <select name="epc">
+          <option value="">Not shown</option>
+          <option>A</option><option>B</option><option>C</option><option>D</option>
+          <option>E</option><option>F</option><option>G</option>
+        </select>
+      </label>
+      <label>Plot size (acres)
+        <input name="plot" type="number" min="0" step="any">
+      </label>
+      <label>Parking
+        <select name="parking">
+          <option value="">Not mentioned</option>
+          <option value="none">None</option>
+          <option value="on-street">On-street / permit</option>
+          <option value="allocated">Allocated space</option>
+          <option value="driveway">Driveway</option>
+          <option value="garage">Garage</option>
+          <option value="garage+driveway">Garage and driveway</option>
+        </select>
+      </label>
+      <label>Garden
+        <select name="garden">
+          <option value="">Not mentioned</option>
+          <option value="none">None</option>
+          <option value="private">Private garden</option>
+          <option value="communal">Communal garden</option>
+          <option value="large">Large garden</option>
+        </select>
+      </label>
+    </div>
+
+    <fieldset class="checks">
+      <legend>Anything else the listing says</legend>
+      <label><input type="checkbox" name="newBuild"> New build</label>
+      <label><input type="checkbox" name="shared"> Shared ownership</label>
+      <label><input type="checkbox" name="retirement"> Retirement home</label>
+      <label><input type="checkbox" name="auction"> Auction</label>
+      <label><input type="checkbox" name="listed"> Listed building</label>
+      <label><input type="checkbox" name="flooded"> Flooded in the last 5 years</label>
+    </fieldset>
+
+    <div class="actions">
+      <button type="submit" class="primary" id="go" disabled>Loading model…</button>
+      <button type="button" id="clear" class="link">Clear form</button>
+      <button type="button" id="copy" class="link" hidden>Copy link to this result</button>
+    </div>
+    <p id="formError" class="error" role="alert" hidden></p>
+  </form>
+
+  <div id="status" class="status" aria-live="polite"></div>
+
+  <section id="results" hidden>
+    <div class="card" id="pickCard" hidden>
+      <label for="home"><strong>Which home is it?</strong> <span class="hint" id="pickHint"></span></label>
+      <select id="home"></select>
+    </div>
+
+    <div id="flags"></div>
+
+    <div class="card headline">
+      <h2 id="title"></h2>
+      <p id="linkOut" class="hint"></p>
+      <div class="metrics">
+        <div class="metric"><span class="label">Predicted sale price</span><span class="value" id="mP50"></span></div>
+        <div class="metric"><span class="label">80% range</span><span class="value small" id="mRange"></span></div>
+        <div class="metric" id="mAskBox"><span class="label">Asking price</span><span class="value" id="mAsk"></span>
+          <span class="delta" id="mGap"></span></div>
+      </div>
+      <p id="verdict" class="verdict"></p>
+      <div id="notes"></div>
+      <div id="strip" class="chart"></div>
+    </div>
+
+    <div class="cols">
+      <div class="card">
+        <h3>What drives the estimate</h3>
+        <div id="drivers" class="chart"></div>
+        <p class="hint" id="baseline"></p>
+        <details><summary>All features and their effects</summary><div id="featTable" class="table-wrap"></div></details>
+      </div>
+      <div class="card">
+        <h3>Not in the model</h3>
+        <ul id="notModel"></ul>
+        <p class="hint">Land Registry and EPC data don't record these, so the model can't learn what they're worth.
+          Weigh them yourself against the comparable sales.</p>
+        <div id="prevSales"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Comparable sales nearby</h3>
+      <div class="cols tight">
+        <div id="comps" class="table-wrap"></div>
+        <div id="map" class="map"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Local context</h3>
+      <div id="context"></div>
+    </div>
+
+    <div class="card">
+      <h3>Mortgage and interest rates</h3>
+      <div class="grid three">
+        <label>Mortgage rate (%) <input id="rate" type="number" min="0" max="15" step="0.05"></label>
+        <label>Deposit (%) <input id="deposit" type="number" min="0" max="100" step="1" value="25"></label>
+        <label>Term (years) <input id="term" type="number" min="5" max="40" step="1" value="25"></label>
+      </div>
+      <div id="mortgage" class="table-wrap"></div>
+      <h4>If mortgage rates were different</h4>
+      <div id="rates" class="chart"></div>
+      <p class="hint">The model's predicted price with mortgage rates and Bank Rate shifted. This is the pattern it
+        learned between rates at the time of sale and prices for similar homes, after the house price index
+        adjustment. It's a sensitivity check, not a forecast.</p>
+    </div>
+
+    <div class="card">
+      <h3>Prices and rates over time</h3>
+      <div id="hpiChart" class="chart"></div>
+      <div id="rateChart" class="chart"></div>
+    </div>
+  </section>
+
+  <section class="card about" id="about">
+    <h3>About the model</h3>
+    <div id="modelInfo"><p>Loading…</p></div>
+    <p>The model is a gradient-boosted tree model (LightGBM) trained on Land Registry sold prices. Each past sale is moved
+      to today's money with the UK House Price Index for its district and property type, and the model uses the
+      home's EPC certificate, location, schools, deprivation, crime, flood and planning designations, nearby new
+      building, its previous sale and the mortgage-rate environment. The 80% range is calibrated on recent sales the
+      model didn't see. It runs entirely in your browser.</p>
+    <p><strong>This is an estimate from public data, not a valuation.</strong> It can't see condition, views, layout
+      or anything else that isn't in public records.</p>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <h4>Data sources and licences</h4>
+  <ul>
+    <li>Contains HM Land Registry data © Crown copyright and database right <span class="yr"></span>. This data is
+      licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open
+      Government Licence v3.0</a> (Price Paid Data and UK House Price Index).</li>
+    <li>Price Paid Data contains address data processed against Ordnance Survey's AddressBase Premium product, which
+      incorporates Royal Mail's PAF® database (Address Data). Royal Mail and Ordnance Survey permit your use of
+      Address Data in the Price Paid Data for personal and/or non-commercial use, for display for the purpose of
+      providing residential property price information services, and for use in the analysis of residential market
+      trends. To use Address Data for any other purpose, you will need a licence from Royal Mail and Ordnance Survey.</li>
+    <li>Energy Performance of Buildings data (non-address fields only: floor area, rooms, rating, build era, built
+      form, heating): Ministry of Housing, Communities and Local Government, licensed under OGL v3.0. EPC addresses
+      are not used or published on this site.</li>
+    <li>Postcode locations: ONS Postcode Directory via postcodes.io. Contains OS data © Crown copyright and database
+      right; contains Royal Mail data © Royal Mail copyright and database right; source: Office for National
+      Statistics, licensed under OGL v3.0.</li>
+    <li>Crime: data.police.uk street-level crime, licensed under OGL v3.0.</li>
+    <li>English Indices of Deprivation 2025 (MHCLG); schools from Get Information about Schools (DfE) and Ofsted
+      inspection outcomes; planning, flood-zone, conservation-area, green-belt, National Landscape, Article 4,
+      listed-building and brownfield data from planning.data.gov.uk (Environment Agency, Historic England, local
+      planning authorities). All licensed under OGL v3.0.</li>
+    <li>Interest rates: Bank of England Database. Inflation and earnings: Office for National Statistics, OGL v3.0.</li>
+    <li>Map tiles © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors. Charts:
+      Vega-Lite; map: Leaflet (<a href="vendor/LICENSES.txt">licences</a>).</li>
+  </ul>
+  <p>Not affiliated with Rightmove, HM Land Registry or any data publisher. <span id="dataDates"></span></p>
+</footer>
+</body>
+</html>
