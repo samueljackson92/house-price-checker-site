@@ -19,6 +19,17 @@ const gbp = (v) => (isNum(v) ? "£" + Math.round(v).toLocaleString("en-GB") : "�
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const monthYear = (days) => daysToDate(days).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
 const sum = (o) => Object.values(o).reduce((a, v) => a + (isNum(v) ? v : 0), 0);
+// Round items[k] to whole numbers in items[out] that add up to `target` (largest remainder).
+function roundTo(items, k, out, target) {
+  items.forEach((p) => { p[out] = Math.floor(p[k]); });
+  let left = target - items.reduce((t, p) => t + p[out], 0);
+  const order = [...items].sort((a, b) => (b[k] - b[out]) - (a[k] - a[out]));
+  for (let i = 0; left !== 0 && order.length; i = (i + 1) % order.length) {
+    const step = left > 0 ? 1 : -1;
+    order[step > 0 ? i : order.length - 1 - i][out] += step;
+    left -= step;
+  }
+}
 export const bandOf = (score) => (BANDS.find(([, lo]) => score >= lo) || BANDS[BANDS.length - 1])[0];
 const signed = (v) => (v >= 0 ? "+" : "−") + gbp(Math.abs(v));
 const nowrap = (s) => `<span class="nw">${s}</span>`;
@@ -117,39 +128,75 @@ export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
     parts.sort((a, b) => (isNum(a.eff) ? a.eff : 9) - (isNum(b.eff) ? b.eff : 9));
     const isWeak = (p) => isNum(p.eff) && p.eff <= 2;
     const weak = parts.filter(isWeak);
-    // each part brought up to Good: the estimated EPC score gain, and the model's price with that score (and, for
-    // the parts the price model rates itself, that part rated Good)
+    // Parts below Good brought up to Good. The price model isn't additive, so the combined effect of improving all of
+    // them is split between them with Shapley values (each part's average contribution over every order of doing
+    // the work); the parts then add up to the combined row. Scores: each part's estimated gain, scaled so they sum to
+    // the estimated gain of improving them all together.
     const asNow = engine.scenario(row, loc, sv, {}).p50;
-    for (const p of parts) {
-      if (!isNum(p.gain) || p.gain < 1) continue;
-      const score = cert.epc_score + p.gain;
-      const ch = { epc_score: score, epc_rating_num: RATING_NUM[bandOf(score)] };
-      if (PART_FEATURE[p.key] && row[PART_FEATURE[p.key]] !== undefined) ch[PART_FEATURE[p.key]] = GOOD;
-      p.newScore = score;
-      p.price = engine.scenario(row, loc, sv, ch).p50 - asNow;
-    }
-    const anyGain = parts.some((p) => isNum(p.newScore));
-    const gainCell = (p) => {
-      if (isNum(p.newScore)) {
-        const b = bandOf(p.newScore);
-        const moved = b !== bandOf(cert.epc_score) ? ` <span class="chip r" style="background:${ratingColour(b)}">${b}</span>` : "";
-        return `<td class="num">+${p.gain}<span class="sub">to ${p.newScore}${moved}</span></td>`
-          + `<td class="num ${p.price >= 0 ? "pos" : "neg"}">${signed(p.price)}<span class="sub">${(p.price / asNow * 100).toFixed(1)}%</span></td>`;
+    const players = parts.filter((p) => isNum(p.gain) && isNum(p.eff) && p.eff < GOOD);
+    let combo = null;
+    if (players.length) {
+      const sumG = players.reduce((t, p) => t + p.gain, 0);
+      const k = isNum(en.gainAll) && sumG > 0 ? en.gainAll / sumG : 1;
+      players.forEach((p) => { p.share = p.gain * k; });
+      const n = players.length;
+      const v = new Float64Array(1 << n);
+      for (let m = 0; m < 1 << n; m++) {
+        if (!m) { v[m] = asNow; continue; }
+        let score = cert.epc_score;
+        const ch = {};
+        players.forEach((p, j) => {
+          if (!(m & (1 << j))) return;
+          score += p.share;
+          if (PART_FEATURE[p.key] && row[PART_FEATURE[p.key]] !== undefined) ch[PART_FEATURE[p.key]] = GOOD;
+        });
+        score = Math.round(score);
+        v[m] = engine.scenario(row, loc, sv, { ...ch, epc_score: score, epc_rating_num: RATING_NUM[bandOf(score)] }).p50;
       }
-      const why = !isNum(p.eff) ? "—" : p.eff >= GOOD ? '<span class="dsk">already good</span><span class="mob">good</span>'
-        : '<span class="dsk">under 1 point</span><span class="mob">&lt;1</span>';
+      const fact = [1];
+      for (let i = 1; i <= n; i++) fact[i] = fact[i - 1] * i;
+      const bits = (m) => { let c = 0; for (; m; m &= m - 1) c++; return c; };
+      players.forEach((p, j) => {
+        let phi = 0;
+        for (let m = 0; m < 1 << n; m++) {
+          if (m & (1 << j)) continue;
+          const sz = bits(m);
+          phi += fact[sz] * fact[n - sz - 1] / fact[n] * (v[m | (1 << j)] - v[m]);
+        }
+        p.price = phi;
+      });
+      const full = (1 << n) - 1;
+      const total = v[full] - asNow;
+      const gainTotal = Math.round(players.reduce((t, p) => t + p.share, 0));
+      // whole numbers that still add up to the (rounded) totals shown
+      roundTo(players, "share", "pts", gainTotal);
+      roundTo(players, "price", "priceR", Math.round(total));
+      combo = { p50: v[full], price: Math.round(total), gain: gainTotal, score: cert.epc_score + gainTotal, n };
+    }
+    const anyGain = !!combo;
+    const priceTd = (d) => `<td class="num ${d >= 0 ? "pos" : "neg"}">${signed(d)}<span class="sub">${(d / asNow * 100).toFixed(1)}%</span></td>`;
+    const gainCell = (p) => {
+      if (isNum(p.priceR)) {
+        return `<td class="num">${p.pts >= 1 ? "+" + p.pts : '<span class="dsk">under 1</span><span class="mob">&lt;1</span>'}</td>${priceTd(p.priceR)}`;
+      }
+      const why = !isNum(p.eff) ? "—" : '<span class="dsk">already good</span><span class="mob">good</span>';
       return `<td class="num muted">${why}</td><td class="num muted">—</td>`;
     };
+    const comboBand = combo ? bandOf(combo.score) : null;
+    const comboRow = combo ? `<tr class="total"><td>All ${combo.n > 1 ? `${combo.n} parts` : "of it"}<span class="sub">brought up to Good</span></td>`
+      + `<td class="desc">These parts brought up to Good together</td><td></td>`
+      + `<td class="num">+${combo.gain}<span class="sub">to ${combo.score} <span class="chip r" style="background:${ratingColour(comboBand)}">${comboBand}</span></span></td>${priceTd(combo.price)}</tr>` : "";
     html += `<h4>Parts of the home${weak.length ? ` <span class="weak-n">${weak.length} weak point${weak.length > 1 ? "s" : ""}</span>` : ""}</h4>`
       + '<div class="table-wrap"><table class="parts"><thead><tr><th>Part</th><th>What the certificate found</th><th>Efficiency</th>'
-      + (anyGain ? '<th class="num">EPC<span class="dsk"> if Good</span></th><th class="num">Price<span class="dsk"> effect</span></th>' : "") + "</tr></thead><tbody>"
+      + (anyGain ? '<th class="num">EPC<span class="dsk"> points</span></th><th class="num">Price<span class="dsk"> effect</span></th>' : "") + "</tr></thead><tbody>"
       + parts.map((p) => `<tr${isWeak(p) ? ' class="weak"' : ""}><td>${p.label}<span class="sub">${esc(p.text || "")}</span></td><td class="desc">${esc(p.text || "—")}</td>`
         + `<td>${isNum(p.eff) ? `<span class="chip e${p.eff}">${EFF[p.eff]}</span>` : "—"}</td>${anyGain ? gainCell(p) : ""}</tr>`).join("")
-      + "</tbody></table></div>"
-      + (anyGain ? "<p class=\"hint\">“EPC if Good” is our estimate of the score if that part alone were brought up to Good, "
-        + "from how scores vary with each part across Oxfordshire's certificates (the certificate itself doesn't break its "
-        + "potential down by part). “Price effect” is the model's estimate with that score, compared with this home as it is: a pattern "
-        + "in past sales, not a promise, and not including the cost of the work. Effects of several parts don't simply add up.</p>" : "")
+      + comboRow + "</tbody></table></div>"
+      + (anyGain ? "<p class=\"hint\">If every part rated below Good were brought up to Good, the bottom row shows our estimate of the EPC "
+        + "score and the model's price with it; each part's share of that is shown above it, so the parts add up to the total. "
+        + "Scores come from how they vary with each part across Oxfordshire's certificates (the certificate itself doesn't break its "
+        + "potential down by part). Because the model isn't additive, a part's share is its average effect over every order of doing "
+        + "the work. Price effects are patterns in past sales, not a promise, and don't include the cost of the work.</p>" : "")
       + (en.second ? `<p class="hint">Secondary heating: ${esc(en.second)}.</p>` : "");
 
     // value of improving: the model's price with a better rating
@@ -158,29 +205,36 @@ export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
     if (potLetter && isNum(potScore) && potScore > cert.epc_score) {
       const p = engine.scenario(row, loc, sv, { epc_rating_num: RATING_NUM[potLetter], epc_score: potScore,
         heating_cost: isNum(en.costPot.heating) ? en.costPot.heating : row.heating_cost });
-      scen.push({ name: `Potential rating (${potScore} ${potLetter})`, p50: p.p50, saving: now - pot });
+      scen.push({ name: `Potential rating (${potScore} ${potLetter})`, p50: p.p50, saving: now - pot, pot: true });
     }
+    if (combo) scen.unshift({ name: `Parts below Good brought up to Good (${combo.score} ${comboBand})`, p50: pr.p50 + combo.price, saving: null, d: combo.price });
     if (cert.epc_rating_num < 5 && potLetter !== "C") {
       const p = engine.scenario(row, loc, sv, { epc_rating_num: 5, epc_score: Math.max(69, cert.epc_score) });
       scen.push({ name: "Rating C (69)", p50: p.p50, saving: null });
     }
+    const potScen = scen.find((x) => x.pot);
     if (scen.length) {
       html += "<h4>What improving it could be worth</h4>"
         + '<div class="table-wrap"><table class="scen"><thead><tr><th>If the home were rated</th><th class="num">Estimate</th>'
         + '<th class="num">Change</th><th class="num opt">Bills saved</th><th class="num opt">10-year value</th></tr></thead><tbody>'
         + `<tr><td>As now (${cert.epc_score} ${bandOf(cert.epc_score)})</td><td class="num">${gbp(pr.p50)}</td><td class="num">—</td><td class="num opt">—</td><td class="num opt">—</td></tr>`
         + scen.map((s) => {
-          const d = s.p50 - pr.p50;
+          const d = isNum(s.d) ? s.d : s.p50 - pr.p50;
           const ten = d + (isNum(s.saving) ? 10 * s.saving : 0);
           return `<tr><td>${s.name}</td><td class="num">${gbp(s.p50)}</td><td class="num ${d >= 0 ? "pos" : "neg"}">${signed(d)}<span class="opt"> (${(d / pr.p50 * 100).toFixed(1)}%)</span></td>`
             + `<td class="num opt">${isNum(s.saving) && s.saving > 0 ? gbp(s.saving) + "/yr" : "—"}</td><td class="num opt">${isNum(s.saving) ? signed(ten) : "—"}</td></tr>`;
         }).join("")
         + "</tbody></table></div>"
-        + (scen[0] && isNum(scen[0].saving) && scen[0].saving > 0
-          ? `<p class="mob-only">At its potential rating, bills fall by about ${gbp(scen[0].saving)}/yr; with the price change that's about ${nowrap(signed(scen[0].p50 - pr.p50 + 10 * scen[0].saving))} over 10 years.</p>` : "")
+        + (potScen && isNum(potScen.saving) && potScen.saving > 0
+          ? `<p class="mob-only">At its potential rating, bills fall by about ${gbp(potScen.saving)}/yr; with the price change that's about ${nowrap(signed(potScen.p50 - pr.p50 + 10 * potScen.saving))} over 10 years.</p>` : "")
         + "<p class=\"hint\">Similar homes with a better rating sell for about this much more, according to the model. That's a pattern in past "
         + "sales, not a promise that the work adds this value. The 10-year value is the price change plus ten years of lower bills; "
-        + "it doesn't include the cost of the work. The certificate's recommendations and an installer's quote show what's involved.</p>";
+        + "it doesn't include the cost of the work. The certificate's recommendations and an installer's quote show what's involved."
+        + (combo && potScen ? " The first row matches the total in the parts table. It also tells the model the walls, roof, windows or heating are "
+          + "now Good, which the model values beyond the score itself; the other rows change only the rating. The potential rating "
+          + "is the assessor's own figure: it can include other measures (such as solar panels or upgrades to Very good) or leave "
+          + "out parts they didn't recommend, so a higher potential score can still show a smaller price change." : "")
+        + "</p>";
     }
     result = { monthly: now / 12, typical: false, savingMonthly: now > pot ? (now - pot) / 12 : 0, yearly: now, yearlyPot: pot };
   } else {

@@ -502,7 +502,7 @@ export class Engine {
       date: f.d[i], potentialRating: f.pr[i] === "-" ? null : f.pr[i],
       cost: { heating: g("hc"), hotWater: g("wc"), lighting: g("lc") },
       costPot: { heating: g("hcp"), hotWater: g("wcp"), lighting: g("lcp") },
-      co2: g("co2"), co2Pot: g("co2p"), parts, second: txt(f.second[i]), fuel: txt(f.fuel[i]),
+      co2: g("co2"), co2Pot: g("co2p"), parts, gainAll: f.ga ? f.ga[i] : null, second: txt(f.second[i]), fuel: txt(f.fuel[i]),
     };
   }
 

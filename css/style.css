@@ -143,6 +143,8 @@ table.parts td.num { white-space: nowrap; }
 table.parts td.num .sub { display: block; font-weight: 400; font-size: 0.78rem; color: var(--muted); }
 table.parts td.num.pos { color: #1a7f55; font-weight: 600; }
 table.parts td.num.neg { color: #c62f32; font-weight: 600; }
+table.parts tr.total td { border-top: 2px solid var(--border, #d0d7de); font-weight: 700; background: #f6f8fa; }
+table.parts tr.total td .sub { font-weight: 400; }
 table.parts td.muted { color: var(--muted); font-size: 0.82rem; }
 table.parts .chip.r { font-size: 0.72rem; padding: 0 5px; }
 .weak-n { font-size: 0.8rem; font-weight: 600; color: #8a4b00; background: #fff4e5; border: 1px solid #f3c27a;
