@@ -90,6 +90,7 @@ td.effect.pos { color: #1a7f55; }
 td.effect.neg { color: #c62f32; }
 td.effect.zero { color: var(--muted); font-weight: normal; }
 table.features td.feat .sub { display: none; }
+table.features td.feat .grp { display: block; font-weight: 600; color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 2px; }
 td .tag { font-size: 0.72rem; font-weight: normal; color: var(--muted); margin-left: 4px; }
 details summary { cursor: pointer; color: var(--blue-dark); margin-top: 8px; }
 ul { padding-left: 20px; margin: 6px 0; }

@@ -312,7 +312,8 @@ function renderFeatureTable(pr) {
   const rows = pr.contributions.map((c) => {
     const p = Math.round(c.pctEffect * 10) / 10;
     const cls = p > 0 ? "pos" : p < 0 ? "neg" : "zero";
-    return `<tr><td class="feat">${esc(c.label)}<span class="sub">${esc(c.description)}</span></td>`
+    return `<tr><td class="feat">${esc(c.label)}<span class="grp">${esc(c.group)}</span>`
+      + `<span class="sub">${esc(c.description)}</span></td>`
       + `<td>${esc(fmtValue(c.feature, c.value))}</td>`
       + `<td class="num effect ${cls}">${p > 0 ? "+" : p < 0 ? "−" : "±"}${Math.abs(p).toFixed(1)}%</td>`
       + `<td class="desc">${esc(c.description)}</td></tr>`;
