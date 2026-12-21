@@ -63,6 +63,8 @@ async function init() {
   if (saved && saved.from === "link") run();
 }
 
+const salesFrom = () => (engine && engine.meta.sales_from ? engine.meta.sales_from.slice(0, 4) : "1995");
+
 function setStatus(msg, isError = false) {
   const el = $("status");
   el.textContent = msg;
@@ -154,7 +156,7 @@ function renderPicker(homes, idx, loc, guessed) {
   sel.innerHTML = opts.join("");
   if (idx === null) sel.value = "none";
   $("pickHint").textContent = `Sets floor area, EPC and previous sale. ${homes.length} home${homes.length > 1 ? "s" : ""} `
-    + `sold in ${loc.postcode} since 2014` + (guessed ? "; best match pre-selected." : ".");
+    + `sold in ${loc.postcode} since ${salesFrom()}` + (guessed ? "; best match pre-selected." : ".");
 }
 
 function render() {
@@ -469,7 +471,7 @@ function renderContext(loc) {
     + kpi("Nearest station", km(x.dist_station_km), "", vsRegion("dist_station_km", x.dist_station_km, "low", km))
     + kpi("Distance to Oxford centre", km(x.dist_centre_km), "", vsRegion("dist_centre_km", x.dist_centre_km, null, km)) + "</div>";
   if (ctxStats) {
-    html += '<p class="hint">Comparisons are with all Oxfordshire homes sold since 2014 (each postcode weighted by its number of homes); “typical” is the middle home. '
+    html += `<p class="hint">Comparisons are with all Oxfordshire homes sold since ${salesFrom()} (each postcode weighted by its number of homes); “typical” is the middle home. `
       + "The tick marks the middle of Oxfordshire. Green means better than most, red worse than most; grey bars are neither good nor bad in themselves.</p>";
   }
   $("context").innerHTML = html;
