@@ -136,8 +136,15 @@ ul { padding-left: 20px; margin: 6px 0; }
 table.parts td:first-child { white-space: nowrap; font-weight: 600; }
 table.parts td .sub { display: none; }
 .mob-only { display: none; }
+.mob { display: none; }
 .nw { white-space: nowrap; }
 table.parts tr.weak td { background: #fff7ec; }
+table.parts td.num { white-space: nowrap; }
+table.parts td.num .sub { display: block; font-weight: 400; font-size: 0.78rem; color: var(--muted); }
+table.parts td.num.pos { color: #1a7f55; font-weight: 600; }
+table.parts td.num.neg { color: #c62f32; font-weight: 600; }
+table.parts td.muted { color: var(--muted); font-size: 0.82rem; }
+table.parts .chip.r { font-size: 0.72rem; padding: 0 5px; }
 .weak-n { font-size: 0.8rem; font-weight: 600; color: #8a4b00; background: #fff4e5; border: 1px solid #f3c27a;
   border-radius: 10px; padding: 1px 8px; margin-left: 6px; }
 .chip { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
@@ -167,6 +174,10 @@ table.scen td.pos { color: #1a7f55; font-weight: 600; } table.scen td.neg { colo
   table.parts td .sub { display: block; font-weight: 400; font-size: 0.82rem; color: var(--muted); }
   table.scen .opt { display: none; }
   .mob-only { display: block; font-size: 0.9rem; }
+  .mob { display: inline; } .dsk { display: none; }
+  table.parts th, table.parts td { padding-left: 4px; padding-right: 4px; }
+  table.parts .chip { font-size: 0.72rem; padding: 1px 5px; }
+  table.parts td.num .sub { font-size: 0.72rem; }
   table.comps { font-size: 0.8rem; }
   table.comps th, table.comps td { padding: 5px 5px; }
   table.comps td:first-child { white-space: normal; min-width: 7.5em; }

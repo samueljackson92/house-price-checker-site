@@ -496,7 +496,7 @@ export class Engine {
     if (!f || !f.has[i]) return null;
     const txt = (k) => (k >= 0 ? f.texts[k] : null);
     const parts = {};
-    for (const [k, v] of Object.entries(f.parts)) parts[k] = { eff: v.e[i], text: txt(v.t[i]) };
+    for (const [k, v] of Object.entries(f.parts)) parts[k] = { eff: v.e[i], text: txt(v.t[i]), gain: v.g ? v.g[i] : null };
     const g = (k) => f[k][i];
     return {
       date: f.d[i], potentialRating: f.pr[i] === "-" ? null : f.pr[i],

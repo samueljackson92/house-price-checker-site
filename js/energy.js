@@ -11,6 +11,9 @@ const EFF = ["", "Very poor", "Poor", "Average", "Good", "Very good"];
 const PARTS = { walls: "Walls", roof: "Roof", floor: "Floor", windows: "Windows", heating: "Main heating",
   controls: "Heating controls", hotwater: "Hot water", lighting: "Lighting" };
 
+// the price model's own rating of four parts (EPC features); the others count only through the EPC score
+const PART_FEATURE = { walls: "walls_eff", roof: "roof_eff", windows: "windows_eff", heating: "mainheat_eff" };
+const GOOD = 4;
 const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 const gbp = (v) => (isNum(v) ? "£" + Math.round(v).toLocaleString("en-GB") : "—");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -110,15 +113,43 @@ export async function renderEnergy(el, { engine, home, row, L, loc, sv, pr }) {
       + "</div></div>";
 
     // parts of the home, weakest first
-    const parts = Object.entries(PARTS).map(([k, label]) => ({ label, ...(en.parts[k] || {}) })).filter((p) => p.text || isNum(p.eff));
+    const parts = Object.entries(PARTS).map(([k, label]) => ({ key: k, label, ...(en.parts[k] || {}) })).filter((p) => p.text || isNum(p.eff));
     parts.sort((a, b) => (isNum(a.eff) ? a.eff : 9) - (isNum(b.eff) ? b.eff : 9));
     const isWeak = (p) => isNum(p.eff) && p.eff <= 2;
     const weak = parts.filter(isWeak);
+    // each part brought up to Good: the estimated EPC score gain, and the model's price with that score (and, for
+    // the parts the price model rates itself, that part rated Good)
+    const asNow = engine.scenario(row, loc, sv, {}).p50;
+    for (const p of parts) {
+      if (!isNum(p.gain) || p.gain < 1) continue;
+      const score = cert.epc_score + p.gain;
+      const ch = { epc_score: score, epc_rating_num: RATING_NUM[bandOf(score)] };
+      if (PART_FEATURE[p.key] && row[PART_FEATURE[p.key]] !== undefined) ch[PART_FEATURE[p.key]] = GOOD;
+      p.newScore = score;
+      p.price = engine.scenario(row, loc, sv, ch).p50 - asNow;
+    }
+    const anyGain = parts.some((p) => isNum(p.newScore));
+    const gainCell = (p) => {
+      if (isNum(p.newScore)) {
+        const b = bandOf(p.newScore);
+        const moved = b !== bandOf(cert.epc_score) ? ` <span class="chip r" style="background:${ratingColour(b)}">${b}</span>` : "";
+        return `<td class="num">+${p.gain}<span class="sub">to ${p.newScore}${moved}</span></td>`
+          + `<td class="num ${p.price >= 0 ? "pos" : "neg"}">${signed(p.price)}<span class="sub">${(p.price / asNow * 100).toFixed(1)}%</span></td>`;
+      }
+      const why = !isNum(p.eff) ? "—" : p.eff >= GOOD ? '<span class="dsk">already good</span><span class="mob">good</span>'
+        : '<span class="dsk">under 1 point</span><span class="mob">&lt;1</span>';
+      return `<td class="num muted">${why}</td><td class="num muted">—</td>`;
+    };
     html += `<h4>Parts of the home${weak.length ? ` <span class="weak-n">${weak.length} weak point${weak.length > 1 ? "s" : ""}</span>` : ""}</h4>`
-      + '<div class="table-wrap"><table class="parts"><thead><tr><th>Part</th><th>What the certificate found</th><th>Efficiency</th></tr></thead><tbody>'
+      + '<div class="table-wrap"><table class="parts"><thead><tr><th>Part</th><th>What the certificate found</th><th>Efficiency</th>'
+      + (anyGain ? '<th class="num">EPC<span class="dsk"> if Good</span></th><th class="num">Price<span class="dsk"> effect</span></th>' : "") + "</tr></thead><tbody>"
       + parts.map((p) => `<tr${isWeak(p) ? ' class="weak"' : ""}><td>${p.label}<span class="sub">${esc(p.text || "")}</span></td><td class="desc">${esc(p.text || "—")}</td>`
-        + `<td>${isNum(p.eff) ? `<span class="chip e${p.eff}">${EFF[p.eff]}</span>` : "—"}</td></tr>`).join("")
+        + `<td>${isNum(p.eff) ? `<span class="chip e${p.eff}">${EFF[p.eff]}</span>` : "—"}</td>${anyGain ? gainCell(p) : ""}</tr>`).join("")
       + "</tbody></table></div>"
+      + (anyGain ? "<p class=\"hint\">“EPC if Good” is our estimate of the score if that part alone were brought up to Good, "
+        + "from how scores vary with each part across Oxfordshire's certificates (the certificate itself doesn't break its "
+        + "potential down by part). “Price effect” is the model's estimate with that score, compared with this home as it is: a pattern "
+        + "in past sales, not a promise, and not including the cost of the work. Effects of several parts don't simply add up.</p>" : "")
       + (en.second ? `<p class="hint">Secondary heating: ${esc(en.second)}.</p>` : "");
 
     // value of improving: the model's price with a better rating
