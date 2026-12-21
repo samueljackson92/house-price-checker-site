@@ -149,15 +149,18 @@ export class Engine {
       street: H.street[i], lad: H.lad[i], address: normAddress(H.saon[i], H.paon[i], H.street[i]), sales: [],
     }));
     const S = doc.sales;
-    const E = doc.epc;
-    const sales = S.h.map((hi, j) => {
-      const home = homes[hi];
+    const certAt = (E, j) => {
       const ep = {
         floor_area: E.fa[j], habitable_rooms: E.hr[j], epc_rating_num: E.rn[j], epc_score: E.sc[j],
         epc_potential: E.po[j], build_year: E.by[j], built_form: E.bf[j] >= 0 ? bf[E.bf[j]] : null,
         built_form_raw: E.bf[j], mains_gas: E.mg[j], floor_level: E.fl[j], epc_rating: E.r[j] === "-" ? null : E.r[j],
       };
       for (const c of this.meta.epc_x || []) ep[c] = E.x && E.x[c] ? E.x[c][j] : null;
+      return ep;
+    };
+    const sales = S.h.map((hi, j) => {
+      const home = homes[hi];
+      const ep = certAt(doc.epc, j);
       const s = {
         home, date: S.d[j], price: S.p[j], type: S.t[j], nb: S.nb[j], lh: S.lh[j], lat: home.lat, lon: home.lon,
         postcode: home.postcode, lad: home.lad, epc: ep, hasEpc: ep.epc_rating_num !== null || ep.floor_area !== null,
@@ -165,12 +168,20 @@ export class Engine {
       home.sales.push(s);
       return s;
     });
+    const HE = doc.hepc;
     for (const home of homes) {
       home.sales.sort((a, b) => a.date - b.date);
-      // EPC fields of the certificate matched to the home's most recent sale that has one
-      const withEpc = home.sales.filter((s) => s.hasEpc);
-      home.epc = withEpc.length ? withEpc[withEpc.length - 1].epc : null;
-      home.last = home.sales[home.sales.length - 1];
+      home.last = home.sales.length ? home.sales[home.sales.length - 1] : null;
+      home.epcOnly = !home.sales.length;
+      // the home's latest certificate; older files: the certificate matched to its most recent sale with one
+      if (HE && HE.has[home.i]) {
+        home.epc = certAt(HE, home.i);
+        home.epcDate = HE.d[home.i];
+      } else {
+        const withEpc = home.sales.filter((s) => s.hasEpc);
+        home.epc = withEpc.length ? withEpc[withEpc.length - 1].epc : null;
+        home.epcDate = null;
+      }
     }
     return { homes, sales, streets: doc.streets || {} };
   }
@@ -414,10 +425,12 @@ export class Engine {
     }
     // street-level prior means: the chosen home's street, else the postcode's most common street
     const hf = await this.homesFile(outcode(loc.postcode));
-    const street = home ? home.street : (hf ? mainStreet(hf.homes.filter((h) => h.postcode === loc.postcode)) : "");
+    // homes known only from their EPC have no Land Registry street: use the postcode's (Predictor.home_street)
+    const street = home && !home.epcOnly ? home.street
+      : (hf ? mainStreet(hf.homes.filter((h) => h.postcode === loc.postcode && !h.epcOnly)) : "");
     const key = street && street.trim() ? `${street.toUpperCase().trim()}|${loc.ladIdx}` : null;
     const sv = key && hf ? hf.streets[key] : null;
-    return { row, notes, x: this.vector(row, loc, sv), street: street || null };
+    return { row, notes, x: this.vector(row, loc, sv), street: street || null, sv };
   }
 
   // Model input vector in feature order; categoricals as category index, missing as NaN.
@@ -457,6 +470,50 @@ export class Engine {
     set("prev_vs_local", num("prev_price_ref") - loc.k[ti]);
     for (const [f, v] of Object.entries(this.meta.time_features)) set(f, v);
     return x;
+  }
+
+  // Price with some inputs changed (e.g. the EPC rating improved): same row, location and street values.
+  scenario(row, loc, sv, changes) {
+    const r = { ...row, ...changes };
+    return this.predict(this.vector(r, loc, sv), loc, r.property_type, { explain: false });
+  }
+
+  // ---- energy (site-only: the energy panel; not model inputs) ---------------------------------------
+  async energyFile(out) {
+    if (!this.index[out] || !this.index[out].n_homes) return null;
+    if (!this.energyCache) this.energyCache = new Map();
+    if (!this.energyCache.has(out)) this.energyCache.set(out, this.load(`energy/${out}.json`).catch(() => null));
+    return this.energyCache.get(out);
+  }
+
+  // Energy-panel fields of a home's latest certificate, or null.
+  async energyOf(home) {
+    if (!home || !home.epc) return null;
+    const f = await this.energyFile(home.out);
+    const i = home.i;
+    if (!f || !f.has[i]) return null;
+    const txt = (k) => (k >= 0 ? f.texts[k] : null);
+    const parts = {};
+    for (const [k, v] of Object.entries(f.parts)) parts[k] = { eff: v.e[i], text: txt(v.t[i]) };
+    const g = (k) => f[k][i];
+    return {
+      date: f.d[i], potentialRating: f.pr[i] === "-" ? null : f.pr[i],
+      cost: { heating: g("hc"), hotWater: g("wc"), lighting: g("lc") },
+      costPot: { heating: g("hcp"), hotWater: g("wcp"), lighting: g("lcp") },
+      co2: g("co2"), co2Pot: g("co2p"), parts, second: txt(f.second[i]), fuel: txt(f.fuel[i]),
+    };
+  }
+
+  // Factor moving a running cost from the fuel prices of `days` (the certificate's date) to the latest month
+  // (ONS CPI 04.5 electricity, gas and other fuels). 1 if unknown.
+  energyPriceFactor(days) {
+    const e = this.meta.energy_price_index;
+    if (!e || !isNum(days)) return 1;
+    const [y0, m0] = e.start.split("-").map(Number);
+    const d = daysToDate(days);
+    const k = Math.min(Math.max((d.getUTCFullYear() - y0) * 12 + d.getUTCMonth() - (m0 - 1), 0), e.v.length - 1);
+    const f = e.v[e.v.length - 1] / e.v[k];
+    return Number.isFinite(f) && f > 0 ? f : 1;
   }
 
   // ---- prediction (Predictor.predict) --------------------------------------------------------------

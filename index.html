@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oxfordshire House Price Estimator</title>
-  <meta name="description" content="Compare a Rightmove asking price with a model of what similar Oxfordshire homes have sold for.">
+  <title>Oxfordshire House Price &amp; Energy Estimator</title>
+  <meta name="description" content="Understand an Oxfordshire home's likely sale price and its energy performance: running costs, weak points and what improving it could be worth.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏠</text></svg>">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
@@ -17,9 +17,10 @@
 <body>
 <header class="top">
   <div class="wrap">
-    <h1>🏠 Oxfordshire House Price Estimator</h1>
-    <p class="sub">Compare a Rightmove asking price with what similar homes in <span id="region">Oxfordshire</span> have
-      actually sold for. Copy the details from the listing into the form below.</p>
+    <h1>🏠 Oxfordshire House Price &amp; Energy Estimator</h1>
+    <p class="sub">For buyers: see what a home in <span id="region">Oxfordshire</span> is likely to sell for, how
+      energy-efficient it is, what it costs to run and what improving it could be worth. Copy the details from the
+      listing into the form below.</p>
   </div>
 </header>
 
@@ -179,6 +180,11 @@
     </div>
 
     <div class="card">
+      <h3>Energy efficiency</h3>
+      <div id="energy"></div>
+    </div>
+
+    <div class="card">
       <h3>Comparable sales nearby</h3>
       <div id="comps" class="table-wrap"></div>
       <div id="map" class="map"></div>
@@ -220,6 +226,9 @@
       home's EPC certificate, location, schools, deprivation, crime, flood and planning designations, nearby new
       building, its previous sale and the mortgage-rate environment. The 80% range is calibrated on recent sales the
       model didn't see. It runs entirely in your browser.</p>
+    <p>The energy panel shows the home's latest Energy Performance Certificate. Its running costs are moved to today's
+      fuel prices with the ONS consumer price index for electricity, gas and other fuels, and the value of improving
+      it is the model's estimate for the same home with a better rating.</p>
     <p><strong>This is an estimate from public data, not a valuation.</strong> It can't see condition, views, layout
       or anything else that isn't in public records.</p>
   </section>
@@ -236,9 +245,21 @@
       Address Data in the Price Paid Data for personal and/or non-commercial use, for display for the purpose of
       providing residential property price information services, and for use in the analysis of residential market
       trends. To use Address Data for any other purpose, you will need a licence from Royal Mail and Ordnance Survey.</li>
-    <li>Energy Performance of Buildings data (non-address fields only: floor area, rooms, rating, build era, built
-      form, heating): Ministry of Housing, Communities and Local Government, licensed under OGL v3.0. EPC addresses
-      are not used or published on this site.</li>
+    <li>Energy Performance of Buildings data: Ministry of Housing, Communities and Local Government. Certificate details
+      (rating, scores, running costs, CO₂, floor area, rooms, build era, built form and the description of each part
+      of the home) are licensed under OGL v3.0. They are shown so buyers can understand each home's current energy
+      efficiency and how it could be improved, and are used in the price model.</li>
+    <li>Ordnance Survey and Royal Mail copyright and database right notice: this site contains address data
+      (address 1, address 2, postcode) from the Energy Performance of Buildings data, processed against Ordnance
+      Survey's AddressBase Premium product, which incorporates Royal Mail's PAF® database (Address Data). The Ministry
+      of Housing, Communities and Local Government has published the address data with the consent of Ordnance Survey
+      and Royal Mail Group Limited; Ordnance Survey and Royal Mail Group Limited reserve all their respective
+      copyright, database rights, trademarks and other intellectual property rights. They permit the use of address
+      data solely for specific purposes related to the energy performance of buildings; this site uses it for the
+      promotion and better understanding of the current energy efficiency of buildings and potential improvement in
+      the building sale market. Any use of address data not specified in this notice requires a licence from Ordnance
+      Survey (PricingLicensing@os.uk) and/or Royal Mail Group Limited (address.management@royalmail.com). By using
+      address data on this site, you agree to these terms.</li>
     <li>Postcode locations: ONS Postcode Directory via postcodes.io. Contains OS data © Crown copyright and database
       right; contains Royal Mail data © Royal Mail copyright and database right; source: Office for National
       Statistics, licensed under OGL v3.0.</li>
@@ -247,11 +268,13 @@
       inspection outcomes; planning, flood-zone, conservation-area, green-belt, National Landscape, Article 4,
       listed-building and brownfield data from planning.data.gov.uk (Environment Agency, Historic England, local
       planning authorities). All licensed under OGL v3.0.</li>
-    <li>Interest rates: Bank of England Database. Inflation and earnings: Office for National Statistics, OGL v3.0.</li>
+    <li>Interest rates: Bank of England Database. Inflation, energy prices and earnings: Office for National Statistics, OGL v3.0.</li>
+    <li>Government scheme details: GOV.UK, OGL v3.0.</li>
     <li>Map tiles © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors. Charts:
       Vega-Lite; map: Leaflet (<a href="vendor/LICENSES.txt">licences</a>).</li>
   </ul>
-  <p>Not affiliated with Rightmove, HM Land Registry or any data publisher. <span id="dataDates"></span></p>
+  <p>Not affiliated with Rightmove, HM Land Registry or any data publisher. <a href="privacy.html">Privacy and data</a>
+    (including how to ask for a home's details to be removed). <span id="dataDates"></span></p>
 </footer>
 </body>
 </html>

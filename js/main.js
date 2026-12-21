@@ -2,6 +2,7 @@
 
 import { Engine, daysToDate, expectedBeds, median, monthlyPayment } from "./engine.js";
 import { FORM_DEFAULTS, clearState, loadState, readForm, saveState, toListing, writeForm } from "./form.js";
+import { renderEnergy } from "./energy.js";
 import { titleCase } from "./text.js";
 
 const C = { blue: "#257de0", blueLight: "#b6d5f8", blueDark: "#1757ac", orange: "#f47230", red: "#ec4647",
@@ -120,11 +121,11 @@ async function run() {
     const home = idx === null ? null : homes[idx];
     renderPicker(homes, idx, loc, guessed);
 
-    const { row, x, notes } = await engine.buildRow(L, loc, home);
+    const { row, x, notes, sv } = await engine.buildRow(L, loc, home);
     const pr = engine.predict(x, loc, row.property_type);
     const comps = await engine.comparables(row, loc);
     if (!ctxStats) ctxStats = await fetch(DATA + "context.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    current = { L, loc, home, row, x, notes, pr, comps };
+    current = { L, loc, home, row, x, sv, notes, pr, comps, energy: null };
     saveState({ ...raw, home: homeChoice === "auto" ? "" : homeChoice });
     $("copy").hidden = false;
     $("results").hidden = false;
@@ -143,9 +144,9 @@ function renderPicker(homes, idx, loc, guessed) {
   const sel = $("home");
   $("pickCard").hidden = false;
   if (!homes.length) {
-    sel.innerHTML = '<option value="none">No past sales recorded in this postcode</option>';
+    sel.innerHTML = '<option value="none">No homes recorded in this postcode</option>';
     sel.disabled = true;
-    $("pickHint").textContent = `No Land Registry sales found in ${loc.postcode}, so only the listing's details are used.`;
+    $("pickHint").textContent = `No Land Registry sales or energy certificates found in ${loc.postcode}, so only the listing's details are used.`;
     return;
   }
   sel.disabled = false;
@@ -155,12 +156,15 @@ function renderPicker(homes, idx, loc, guessed) {
     if (h.epc && isNum(h.epc.floor_area)) bits.push(`${Math.round(h.epc.floor_area)} m²`);
     if (h.epc && h.epc.epc_rating) bits.push(`EPC ${h.epc.epc_rating}`);
     if (h.last) bits.push(`sold ${gbp(h.last.price)} in ${daysToDate(h.last.date).getUTCFullYear()}`);
+    else bits.push("no recorded sale");
     opts.push(`<option value="${esc(h.address)}"${i === idx ? " selected" : ""}>${esc(bits.join(" · "))}</option>`);
   });
   sel.innerHTML = opts.join("");
   if (idx === null) sel.value = "none";
-  $("pickHint").textContent = `Sets floor area, EPC and previous sale. ${homes.length} home${homes.length > 1 ? "s" : ""} `
-    + `sold in ${loc.postcode} since ${salesFrom()}` + (guessed ? "; best match pre-selected." : ".");
+  const nSold = homes.filter((h) => !h.epcOnly).length;
+  $("pickHint").textContent = `Sets floor area, EPC and previous sales. ${homes.length} home${homes.length > 1 ? "s" : ""} in ${loc.postcode}: `
+    + `${nSold} sold since ${salesFrom()}, ${homes.length - nSold} known only from an energy certificate`
+    + (guessed ? "; best match pre-selected." : ".");
 }
 
 function render() {
@@ -229,6 +233,10 @@ function render() {
   renderMortgage();
   renderRates(pr);
   renderHistory();
+  const cur = current;
+  renderEnergy($("energy"), { engine, home: cur.home, row: cur.row, L, loc, sv: cur.sv, pr })
+    .then((e) => { if (current === cur) { cur.energy = e; renderMortgage(); } })
+    .catch((e) => { console.error(e); $("energy").textContent = "Energy details unavailable."; });
 }
 
 function embed(id, spec) {
@@ -586,12 +594,22 @@ function renderMortgage() {
   const rate = parseFloat($("rate").value) || 0;
   const dep = Math.min(Math.max(parseFloat($("deposit").value) || 0, 0), 100);
   const term = Math.min(Math.max(parseFloat($("term").value) || 25, 1), 50);
-  const rows = [["At asking price", L.price], ["At predicted price", pr.p50]].map(([label, price]) =>
-    `<tr><td>${label}</td><td class="num">${gbp(price)}</td><td class="num">${gbp(price * dep / 100)}</td><td class="num">${gbp(monthlyPayment(price * (1 - dep / 100), rate, term))}</td></tr>`);
+  const en = current.energy;
+  const rows = [["At asking price", L.price], ["At predicted price", pr.p50]].map(([label, price]) => {
+    const pay = monthlyPayment(price * (1 - dep / 100), rate, term);
+    return `<tr><td>${label}</td><td class="num">${gbp(price)}</td><td class="num">${gbp(price * dep / 100)}</td><td class="num">${gbp(pay)}</td>`
+      + (en ? `<td class="num">${gbp(en.monthly)}</td><td class="num"><strong>${gbp(pay + en.monthly)}</strong></td>` : "") + "</tr>";
+  });
   const diff = monthlyPayment(Math.abs(L.price - pr.p50) * (1 - dep / 100), rate, term);
-  $("mortgage").innerHTML = `<table><thead><tr><th></th><th class="num">Price</th><th class="num">Deposit</th><th class="num">Monthly payment</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+  $("mortgage").innerHTML = `<table><thead><tr><th></th><th class="num">Price</th><th class="num">Deposit</th><th class="num">Mortgage /month</th>`
+    + (en ? `<th class="num">Energy /month${en.typical ? "*" : ""}</th><th class="num">Total /month</th>` : "")
+    + `</tr></thead><tbody>${rows.join("")}</tbody></table>`
     + `<p class="hint">The gap between asking and predicted is worth ${gbp(diff)}/month over ${term} years at ${rate.toFixed(2)}%. `
-    + "Default rate: latest Bank of England 5-year fixed (75% LTV) quoted rate.</p>";
+    + "Default rate: latest Bank of England 5-year fixed (75% LTV) quoted rate."
+    + (en ? (en.typical ? " *Energy: typical for similar-sized homes nearby, as this home has no certificate."
+      : " Energy: heating, hot water and lighting from the home's certificate, at today's prices.")
+      + (en.savingMonthly > 0 ? ` Reaching its potential rating would save about ${gbp(en.savingMonthly)}/month.` : "") : "")
+    + "</p>";
 }
 
 function renderRates(pr) {
