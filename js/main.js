@@ -328,11 +328,16 @@ function renderPrevSales() {
   const { home, loc, row } = current;
   const el = $("prevSales");
   if (!home || !home.sales.length) { el.innerHTML = ""; return; }
-  const last = home.sales[home.sales.length - 1];
-  const f = engine.hpiFactor(loc.ladIdx, row.property_type, last.date, engine.asOf);
-  el.innerHTML = "<h4>Previous sales of this home</h4><ul>"
-    + home.sales.map((s) => `<li>${monthYear(s.date)}: ${gbp(s.price)}${s.nb ? " (new build)" : ""}</li>`).join("")
-    + `</ul><p>Last sale moved with the local price index: <strong>${gbp(last.price * f)}</strong> today.</p>`;
+  const rows = [...home.sales].reverse().map((s) => {
+    const f = engine.hpiFactor(loc.ladIdx, row.property_type, s.date, engine.asOf);
+    return `<tr><td>${monthYear(s.date)}${s.nb ? '<span class="tag">new build</span>' : ""}</td>`
+      + `<td class="num">${gbp(s.price)}</td><td class="num">${gbp(s.price * f)}</td></tr>`;
+  });
+  el.innerHTML = "<h4>Previous sales of this home</h4>"
+    + '<table class="comps prev"><thead><tr><th>Sold</th><th class="num">Price</th><th class="num">Today</th></tr></thead>'
+    + `<tbody>${rows.join("")}</tbody></table>`
+    + '<p class="hint">“Today” moves each sale price with the house price index for the district and property type. '
+    + "It doesn't allow for changes to the home since, such as an extension or refurbishment.</p>";
 }
 
 function renderComps(comps, loc) {

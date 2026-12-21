@@ -81,6 +81,7 @@ td .d.pos { color: #1a7f55; font-weight: 600; }
 td .d.neg { color: #c62f32; font-weight: 600; }
 .hint .good { color: #1a7f55; font-weight: 600; }
 .hint .bad { color: #c62f32; font-weight: 600; }
+table.prev { width: auto; min-width: 50%; }
 td .tag { font-size: 0.72rem; font-weight: normal; color: var(--muted); margin-left: 4px; }
 details summary { cursor: pointer; color: var(--blue-dark); margin-top: 8px; }
 ul { padding-left: 20px; margin: 6px 0; }
