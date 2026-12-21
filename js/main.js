@@ -271,12 +271,32 @@ function renderDrivers(pr) {
     + "that group's combined contribution (SHAP values from the model).";
 }
 
+// Log-price features (shown in £), log £/m² features, log ratios (shown as %), and coded EPC fields
+const LOG_PRICE = new Set(["log_prev_price_adj", "local_price_knn", "local_price_knn_type", "prev_price_ref", "prev2_price_ref",
+  "pc_price", "pc_type_price", "street_price", "street_type_price", "sector_price", "knn5_type", "knn_type_wd"]);
+const LOG_M2 = new Set(["local_price_per_m2_knn", "pc_m2", "street_m2", "sector_m2", "knn_type_m2", "prev_price_per_m2"]);
+const LOG_RATIO = new Set(["prev_vs_local", "area_growth", "area_shrink"]);
+const CODES = {
+  epc_ptype: ["House", "Bungalow", "Flat", "Maisonette", "Park home"],
+  wall_type: ["other", "Cavity", "Solid brick", "Timber frame", "System built", "Stone", "Cob"],
+  main_fuel_code: ["other", "Mains gas", "Electricity", "Oil", "LPG", "Community scheme"],
+  epc_reason: ["other", "Marketed sale", "Rental (private)", "Rental (social)", "New dwelling", "Right to buy"],
+  epc_tenure: ["unknown", "Owner-occupied", "Rented (private)", "Rented (social)"],
+  glazing: ["unknown", "Single", "Secondary", "Double (pre-2002)", "Double (2002+)", "Triple"],
+  walls_eff: [, "Very poor", "Poor", "Average", "Good", "Very good"],
+  roof_eff: [, "Very poor", "Poor", "Average", "Good", "Very good"],
+  windows_eff: [, "Very poor", "Poor", "Average", "Good", "Very good"],
+  mainheat_eff: [, "Very poor", "Poor", "Average", "Good", "Very good"],
+};
+
 function fmtValue(f, v) {
   const cat = engine.meta.categorical;
   if (!isNum(v)) return "unknown";
   if (f in cat) return cat[f][v] ?? "unknown";
-  if (f === "log_prev_price_adj" || f.startsWith("local_price_knn")) return gbp(Math.exp(v));
-  if (f === "local_price_per_m2_knn") return `${gbp(Math.exp(v))}/m²`;
+  if (LOG_PRICE.has(f)) return gbp(Math.exp(v));
+  if (LOG_M2.has(f)) return `${gbp(Math.exp(v))}/m²`;
+  if (LOG_RATIO.has(f)) return `${v >= 0 ? "+" : ""}${Math.round((Math.exp(v) - 1) * 100)}%`;
+  if (f in CODES) return CODES[f][v] ?? String(v);
   if (["lat", "lon", "rot_a", "rot_b"].includes(f)) return v.toFixed(4);
   return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
 }

@@ -62,6 +62,16 @@ export function expectedRooms(beds, ptype) {
 
 const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 
+// Most common street among homes (ties: alphabetical), as Predictor.home_street
+export function mainStreet(homes) {
+  const counts = new Map();
+  for (const h of homes) if (h.street) counts.set(h.street, (counts.get(h.street) || 0) + 1);
+  let best = "";
+  let bestN = 0;
+  for (const [st, n] of counts) if (n > bestN || (n === bestN && st < best)) { best = st; bestN = n; }
+  return best;
+}
+
 export class Engine {
   static async create(load) {
     const [meta, index, point, q10, q90] = await Promise.all(
@@ -121,6 +131,7 @@ export class Engine {
         epc_potential: E.po[j], build_year: E.by[j], built_form: E.bf[j] >= 0 ? bf[E.bf[j]] : null,
         built_form_raw: E.bf[j], mains_gas: E.mg[j], floor_level: E.fl[j], epc_rating: E.r[j] === "-" ? null : E.r[j],
       };
+      for (const c of this.meta.epc_x || []) ep[c] = E.x && E.x[c] ? E.x[c][j] : null;
       const s = {
         home, date: S.d[j], price: S.p[j], type: S.t[j], nb: S.nb[j], lh: S.lh[j], lat: home.lat, lon: home.lon,
         postcode: home.postcode, lad: home.lad, epc: ep, hasEpc: ep.epc_rating_num !== null || ep.floor_area !== null,
@@ -135,7 +146,7 @@ export class Engine {
       home.epc = withEpc.length ? withEpc[withEpc.length - 1].epc : null;
       home.last = home.sales[home.sales.length - 1];
     }
-    return { homes, sales };
+    return { homes, sales, streets: doc.streets || {} };
   }
 
   // Outcodes whose postcodes come within `km` of a point.
@@ -182,6 +193,7 @@ export class Engine {
       postcode: via ? via.postcode : pc, entered: pc, via, lat: rec.ll[0], lon: rec.ll[1], ladIdx: rec.lad, lad,
       district: this.meta.district_names[rec.lad], lsoa: rec.lsoa, imd: rec.imd, terminated: !!rec.t,
       f: rec.f.map((v) => (v === null ? NaN : v)), k: rec.k.map((v) => (v === null ? NaN : v)),
+      kt: (rec.kt || []).map((a) => a.map((v) => (v === null ? NaN : v))),
       pcf: Object.fromEntries(this.meta.pc_features.map((name, i) => [name, rec.f[i] === null ? NaN : rec.f[i]])),
     };
   }
@@ -319,6 +331,11 @@ export class Engine {
     return this.hpiValue(ladIdx, ptype, toDays_) / this.hpiValue(ladIdx, ptype, fromDays);
   }
 
+  // log price of a past sale moved to the reference month (Context._prep_sales log_adj_price)
+  refPrice(home, sale) {
+    return Math.log(sale.price * this.hpiFactor(home.lad, sale.type, sale.date, toDays(this.meta.ref_month)));
+  }
+
   // ---- building the input row (Predictor.build_row) ------------------------------------------------
   // listing: {type, beds, floorArea (m²), tenure, newBuild, epcRating, house}
   async buildRow(L, loc, home) {
@@ -341,7 +358,7 @@ export class Engine {
     };
     if (notes.imputedFloorArea && !row.floor_area) row.floor_area = notes.imputedFloorArea.value;
     if (e) {
-      for (const c of [...EPC_FIELDS, "floor_level"]) row[c] = e[c];
+      for (const c of [...EPC_FIELDS, "floor_level", ...(this.meta.epc_x || [])]) row[c] = e[c];
       if (!L.floorArea && homeFa !== null) row.floor_area = homeFa;
     } else {
       const { vals, desc } = await this.imputeEpc(loc.lat, loc.lon, loc.postcode, ptype, L.newBuild);
@@ -356,13 +373,27 @@ export class Engine {
         const f = this.hpiFactor(loc.ladIdx, ptype, last.date, this.today);
         row.log_prev_price_adj = Math.log(last.price * f);
         row.years_since_prev = (this.today - last.date) / 365.25;
+        // earlier sales in the reference month's prices (as the training target)
+        row.prev_price_ref = this.refPrice(home, last);
+        row.n_prior_sales = prior.length;
+        row.prev_new_build = last.nb;
+        if (prior.length >= 2) {
+          const p2 = prior[prior.length - 2];
+          row.prev2_price_ref = this.refPrice(home, p2);
+          row.years_since_prev2 = (this.today - p2.date) / 365.25;
+        }
       }
     }
-    return { row, notes, x: this.vector(row, loc) };
+    // street-level prior means: the chosen home's street, else the postcode's most common street
+    const hf = await this.homesFile(outcode(loc.postcode));
+    const street = home ? home.street : (hf ? mainStreet(hf.homes.filter((h) => h.postcode === loc.postcode)) : "");
+    const key = street && street.trim() ? `${street.toUpperCase().trim()}|${loc.ladIdx}` : null;
+    const sv = key && hf ? hf.streets[key] : null;
+    return { row, notes, x: this.vector(row, loc, sv), street: street || null };
   }
 
   // Model input vector in feature order; categoricals as category index, missing as NaN.
-  vector(row, loc) {
+  vector(row, loc, streetVals = null) {
     const x = new Float64Array(this.F.length).fill(NaN);
     const cat = this.meta.categorical;
     const set = (f, v) => { if (f in this.fi) x[this.fi[f]] = v === null || v === undefined ? NaN : Number(v); };
@@ -378,7 +409,24 @@ export class Engine {
     set("lon", loc.lon);
     this.meta.pc_features.forEach((f, i) => set(f, loc.f[i]));
     set("district", cat.district.indexOf(loc.district));
-    set("local_price_knn_type", loc.k[TYPES.indexOf(row.property_type)]);
+    const ti = TYPES.indexOf(row.property_type);
+    set("local_price_knn_type", loc.k[ti]);
+    (this.meta.type_features || []).forEach((f, i) => set(f, loc.kt[ti] ? loc.kt[ti][i] : NaN));
+    // street features: missing street -> no earlier sales (mean NaN, count 0), as PriorMeans.query
+    const sf = this.meta.street_features || [];
+    sf.forEach((f, i) => set(f, streetVals ? streetVals[i] : (f.endsWith("_n") ? 0 : NaN)));
+    if ("street_type_price" in this.fi) {
+      set("street_type_price", streetVals ? streetVals[sf.length + 2 * ti] : NaN);
+      set("street_type_price_n", streetVals ? streetVals[sf.length + 2 * ti + 1] : 0);
+    }
+    // derived features (Context.features)
+    const num = (f) => { const v = row[f]; return v === null || v === undefined || v === "" ? NaN : Number(v); };
+    const fa = num("floor_area");
+    set("heat_cost_m2", num("heating_cost") / fa);
+    set("area_growth", Math.log(num("area_max") / fa));
+    set("area_shrink", Math.log(fa / num("area_min")));
+    set("prev_price_per_m2", num("prev_price_ref") - Math.log(fa));
+    set("prev_vs_local", num("prev_price_ref") - loc.k[ti]);
     for (const [f, v] of Object.entries(this.meta.time_features)) set(f, v);
     return x;
   }
