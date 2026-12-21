@@ -17,6 +17,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 let engine = null;
 let series = null;
+let ctxStats = null;             // Oxfordshire-wide averages and percentiles for the local-context panel
 let current = null;              // last result, for the mortgage panel
 let homeChoice = "auto";         // "auto" | "none" | normalised address of the chosen home
 let map = null;
@@ -116,6 +117,7 @@ async function run() {
     const { row, x, notes } = await engine.buildRow(L, loc, home);
     const pr = engine.predict(x, loc, row.property_type);
     const comps = await engine.comparables(row, loc);
+    if (!ctxStats) ctxStats = await fetch(DATA + "context.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     current = { L, loc, home, row, x, notes, pr, comps };
     saveState({ ...raw, home: homeChoice === "auto" ? "" : homeChoice });
     $("copy").hidden = false;
@@ -345,37 +347,83 @@ function renderComps(comps, loc) {
   else map.setView(pts[0], 15);
 }
 
-function kpi(label, value, sub = "") {
-  return `<div class="kpi"><span class="label">${label}</span><span class="value">${value}</span>${sub ? `<span class="sub">${sub}</span>` : ""}</div>`;
+function kpi(label, value, sub = "", compare = "") {
+  return `<div class="kpi"><span class="label">${label}</span><span class="value">${value}</span>`
+    + `${sub ? `<span class="sub">${sub}</span>` : ""}${compare}</div>`;
 }
+
+// Where a value sits among Oxfordshire homes: percentile from the exported quantiles (ties count half).
+function percentile(q, v) {
+  let lt = 0;
+  let eq = 0;
+  for (const x of q) { if (x < v) lt++; else if (x === v) eq++; }
+  return Math.round(((lt + eq / 2) / q.length) * 100);
+}
+
+// Comparison with the Oxfordshire average. better: "high" | "low" | null (neither is better).
+function vsRegion(stat, v, better, fmt) {
+  const s = ctxStats && ctxStats.stats[stat];
+  if (!s || !isNum(v)) return "";
+  const p = percentile(s.q, v);
+  const band = p < 20 ? "Well below average" : p < 40 ? "Below average" : p <= 60 ? "About average"
+    : p <= 80 ? "Above average" : "Well above average";
+  let tone = "neutral";
+  if (better && (p < 40 || p > 60)) tone = (p > 60) === (better === "high") ? "good" : "bad";
+  const typical = s.q[Math.floor(s.q.length / 2)];
+  const rank = p < 50 ? `lower than ${100 - p}% of homes` : `higher than ${p}% of homes`;
+  return `<span class="cmp"><span class="cmp-avg">Oxfordshire average ${fmt(s.mean)} · typical ${fmt(typical)}</span>`
+    + `<span class="cmp-bar" title="Higher than ${p}% of Oxfordshire homes"><span class="cmp-mid"></span>`
+    + `<span class="cmp-dot ${tone}" style="left:${Math.min(Math.max(p, 2), 98)}%"></span></span>`
+    + `<span class="cmp-text ${tone}">${band}: ${rank}</span></span>`;
+}
+
+const pct = (v) => (isNum(v) ? `${Math.round(v * 100)}%` : "—");
 
 function renderContext(loc) {
   const x = loc.pcf;
+  const sh = ctxStats ? ctxStats.shares : {};
   const fz = isNum(x.flood_zone) ? Math.round(x.flood_zone) : 0;
   const flood = { 0: "✅ Flood Zone 1 (low)", 1: "✅ Flood Zone 1 (low)", 2: "⚠️ Flood Zone 2 (medium)", 3: "🛑 Flood Zone 3 (high)" }[fz] || `zone ${fz}`;
-  const tags = [["Conservation area", x.in_conservation_area], ["Green belt", x.in_green_belt],
-    ["National Landscape (AONB)", x.in_aonb], ["Article 4 area", x.in_article4]].filter(([, v]) => v).map(([t]) => t);
+  const designations = [["Conservation area", x.in_conservation_area, sh.in_conservation_area],
+    ["Green belt", x.in_green_belt, sh.in_green_belt], ["National Landscape (AONB)", x.in_aonb, sh.in_aonb],
+    ["Article 4 area", x.in_article4, sh.in_article4]];
+  const tags = designations.filter(([, v]) => v).map(([t]) => t);
   const fmt1 = (v) => (isNum(v) ? v.toFixed(1) : "—");
+  const fmt0 = (v) => (isNum(v) ? Math.round(v).toLocaleString("en-GB") : "—");
+  const km = (v) => `${fmt1(v)} km`;
   const crimeMonth = engine.meta.crime_last_month ? monthYear(Math.round(Date.parse(engine.meta.crime_last_month) / 86400000)) : "";
-  let html = `<p><strong>Flood risk:</strong> ${flood} <span class="hint">(planning flood zones at the postcode centre; check the exact address on gov.uk)</span></p>`
-    + `<p><strong>Designations:</strong> ${tags.length ? tags.join(", ") : "none found"}</p><div class="kpis">`
-    + kpi("Primary schools (Ofsted, 1–4)", fmt1(x.primary_quality), isNum(x.dist_good_primary_km) ? `Nearest good+ primary ${x.dist_good_primary_km.toFixed(1)} km` : "")
-    + kpi("Secondary schools (Ofsted, 1–4)", fmt1(x.secondary_quality), isNum(x.dist_good_secondary_km) ? `Nearest good+ secondary ${x.dist_good_secondary_km.toFixed(1)} km` : "")
-    + kpi("Deprivation decile", isNum(loc.imd) ? `${loc.imd} / 10` : "—", "10 = least deprived (IMD 2025)")
-    + kpi("Neighbourhood crime", isNum(x.crime_rate_lsoa_12m) ? Math.round(x.crime_rate_lsoa_12m) : "—", "per 1,000 residents, last 12 months")
+  let html = `<p><strong>Flood risk:</strong> ${flood} <span class="hint">(planning flood zones at the postcode centre; check the exact address on gov.uk)</span>`
+    + (ctxStats ? `<br><span class="hint">Across Oxfordshire, ${pct(sh.flood_zone_2plus)} of homes are in Flood Zone 2 or 3 and ${pct(sh.flood_zone_3)} in Zone 3.</span>` : "") + "</p>"
+    + `<p><strong>Designations:</strong> ${tags.length ? tags.join(", ") : "none found"}`
+    + (ctxStats ? `<br><span class="hint">Share of Oxfordshire homes in each: ${designations.map(([t, , s]) => `${t.toLowerCase()} ${pct(s)}`).join(", ")}.</span>` : "")
+    + '</p><div class="kpis">'
+    + kpi("Primary schools (Ofsted, 1–4)", fmt1(x.primary_quality), isNum(x.dist_good_primary_km) ? `Nearest good+ primary ${km(x.dist_good_primary_km)}` : "",
+      vsRegion("primary_quality", x.primary_quality, "high", fmt1))
+    + kpi("Secondary schools (Ofsted, 1–4)", fmt1(x.secondary_quality), isNum(x.dist_good_secondary_km) ? `Nearest good+ secondary ${km(x.dist_good_secondary_km)}` : "",
+      vsRegion("secondary_quality", x.secondary_quality, "high", fmt1))
+    + kpi("Deprivation decile", isNum(loc.imd) ? `${loc.imd} / 10` : "—", "10 = least deprived in England (IMD 2025)",
+      vsRegion("imd_decile", loc.imd, "high", fmt1))
+    + kpi("Neighbourhood crime", fmt0(x.crime_rate_lsoa_12m), "per 1,000 residents, last 12 months",
+      vsRegion("crime_rate_lsoa_12m", x.crime_rate_lsoa_12m, "low", fmt0))
     + "</div>";
   if (isNum(x.crimes_500m_12m)) {
     html += '<div class="kpis">'
-      + kpi("Crimes within 500 m", Math.round(x.crimes_500m_12m), "last 12 months")
-      + kpi("Burglaries", Math.round(x.burglary_500m_12m)) + kpi("Violent & sexual offences", Math.round(x.violent_500m_12m))
-      + kpi("Anti-social behaviour", Math.round(x.asb_500m_12m)) + "</div>"
+      + kpi("Crimes within 500 m", fmt0(x.crimes_500m_12m), "last 12 months", vsRegion("crimes_500m_12m", x.crimes_500m_12m, "low", fmt0))
+      + kpi("Burglaries", fmt0(x.burglary_500m_12m), "", vsRegion("burglary_500m_12m", x.burglary_500m_12m, "low", fmt0))
+      + kpi("Violent & sexual offences", fmt0(x.violent_500m_12m), "", vsRegion("violent_500m_12m", x.violent_500m_12m, "low", fmt0))
+      + kpi("Anti-social behaviour", fmt0(x.asb_500m_12m), "", vsRegion("asb_500m_12m", x.asb_500m_12m, "low", fmt0)) + "</div>"
       + `<p class="hint">police.uk street-level crime; locations are anonymised to nearby points. Latest month: ${crimeMonth}.</p>`;
   }
   html += '<div class="kpis">'
-    + kpi("New-build sales within 1 km", Math.round(x.new_builds_1km_3y), "last 3 years")
-    + kpi("Planned homes on brownfield sites", Math.round(x.brownfield_dwellings_2km || 0), "within 2 km")
-    + kpi("Nearest station", `${fmt1(x.dist_station_km)} km`)
-    + kpi("Distance to Oxford centre", `${fmt1(x.dist_centre_km)} km`) + "</div>";
+    + kpi("New-build sales within 1 km", fmt0(x.new_builds_1km_3y), "last 3 years", vsRegion("new_builds_1km_3y", x.new_builds_1km_3y, null, fmt0))
+    + kpi("Planned homes on brownfield sites", fmt0(x.brownfield_dwellings_2km || 0), "within 2 km",
+      vsRegion("brownfield_dwellings_2km", x.brownfield_dwellings_2km || 0, null, fmt0))
+    + kpi("Nearest station", km(x.dist_station_km), "", vsRegion("dist_station_km", x.dist_station_km, "low", km))
+    + kpi("Distance to Oxford centre", km(x.dist_centre_km), "", vsRegion("dist_centre_km", x.dist_centre_km, null, km)) + "</div>";
+  if (ctxStats) {
+    html += '<p class="hint">Comparisons are with all Oxfordshire homes sold since 2014 (each postcode weighted by its number of homes); “typical” is the middle home. '
+      + "The tick marks the middle of Oxfordshire. Green means better than most, red worse than most; grey bars are neither good nor bad in themselves.</p>";
+  }
   $("context").innerHTML = html;
 }
 

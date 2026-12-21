@@ -81,6 +81,18 @@ ul { padding-left: 20px; margin: 6px 0; }
 .kpi .label { display: block; color: var(--muted); font-size: 0.82rem; }
 .kpi .value { display: block; font-size: 1.3rem; font-weight: 700; }
 .kpi .sub { display: block; color: var(--muted); font-size: 0.8rem; }
+.cmp { display: block; margin-top: 8px; font-size: 0.78rem; color: var(--muted); }
+.cmp-avg { display: block; }
+.cmp-bar { position: relative; display: block; height: 6px; margin: 6px 0 5px; border-radius: 3px;
+  background: linear-gradient(90deg, #e3e6eb, #c9ced6); }
+.cmp-mid { position: absolute; left: 50%; top: -2px; width: 1px; height: 10px; background: var(--muted); }
+.cmp-dot { position: absolute; top: -3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%;
+  border: 2px solid #fff; background: var(--grey); box-shadow: 0 0 0 1px rgba(0,0,0,.08); }
+.cmp-dot.good { background: var(--green); }
+.cmp-dot.bad { background: var(--red); }
+.cmp-text { display: block; font-weight: 600; }
+.cmp-text.good { color: var(--green); }
+.cmp-text.bad { color: #c62f32; }
 .about p { margin: 6px 0 10px; }
 .foot { color: var(--muted); font-size: 0.82rem; padding-bottom: 40px; }
 .foot li { margin-bottom: 4px; }
