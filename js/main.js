@@ -1,6 +1,6 @@
 // Page controller: load the model, read the form, predict and render the results.
 
-import { Engine, daysToDate, monthlyPayment } from "./engine.js";
+import { Engine, daysToDate, median, monthlyPayment } from "./engine.js";
 import { FORM_DEFAULTS, clearState, loadState, readForm, saveState, toListing, writeForm } from "./form.js";
 import { titleCase } from "./text.js";
 
@@ -318,13 +318,11 @@ function renderComps(comps, loc) {
   if (!comps.length) {
     el.innerHTML = "<p>No sales of the same type within 1.5 km in the last two years.</p>";
   } else {
-    const rows = comps.map((c) => `<tr><td>${esc(titleCase(c.address))}</td><td>${monthYear(c.date)}</td><td class="num">${gbp(c.price)}</td>`
-      + `<td class="num">${gbp(c.priceToday)}</td><td class="num">${c.dist.toFixed(2)} km</td><td class="num">${isNum(c.floorArea) ? Math.round(c.floorArea) + " m²" : ""}</td>`
-      + `<td class="num">${isNum(c.rooms) ? c.rooms : ""}</td></tr>`);
-    el.innerHTML = `<table><thead><tr><th>Address</th><th>Sold</th><th class="num">Price</th><th class="num">Today</th><th class="num">Distance</th><th class="num">Area</th><th class="num" title="Habitable rooms (bedrooms + living rooms) from the EPC">Rooms</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
-      + `<p class="hint">The 10 most similar sales of the same type within 1.5 km in the last two years, weighing distance, how recent, `
-      + `floor area and number of rooms${isNum(current.row.habitable_rooms) ? ` (this home: ${current.row.habitable_rooms} habitable rooms, i.e. bedrooms + living rooms)` : ""}. `
-      + "“Today” moves each sale price with the house price index for its district and type.</p>";
+    el.innerHTML = '<p class="hint scroll-hint">Scroll the table sideways for size, rooms and £/m² →</p>'
+      + compsTable(comps) + `<p class="hint">The 10 most similar sales of the same type within 1.5 km in the last two years, `
+      + "weighing distance, how recent, floor area and number of rooms (habitable rooms: bedrooms + living rooms, from the EPC). "
+      + "“Today” moves each sale price with the house price index for its district and type. Each comparable's small figures show the "
+      + "difference from this listing: its price today vs the asking price, and its size, rooms and £/m² vs this home.</p>";
   }
   if (!window.L) { $("map").textContent = "Map unavailable."; return; }
   if (!map) {
@@ -348,6 +346,53 @@ function renderComps(comps, loc) {
   map.invalidateSize();
   if (pts.length > 1) map.fitBounds(pts, { padding: [24, 24], maxZoom: 16 });
   else map.setView(pts[0], 15);
+}
+
+// Comparables table with this listing as the first row and each sale's difference from it.
+function compsTable(comps) {
+  const { L, row, home, notes, pr } = current;
+  const area = isNum(row.floor_area) ? row.floor_area : null;
+  const rooms = isNum(row.habitable_rooms) ? row.habitable_rooms : null;
+  const roomsEstimated = !(home && home.epc && isNum(home.epc.habitable_rooms));
+  const askM2 = area ? L.price / area : null;
+  const est = '<span class="tag">est.</span>';
+  const signed = (v, digits = 0) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(digits)}`;
+  const pctD = (a, b, what) => (isNum(a) && isNum(b) && b ? `<span class="d">${signed((a / b - 1) * 100)}% ${what}</span>` : "");
+  const num = (v, unit = "") => (isNum(v) ? Math.round(v).toLocaleString("en-GB") + unit : "—");
+
+  const head = '<thead><tr><th>Address</th><th>Sold</th><th class="num">Price</th><th class="num">Today</th>'
+    + '<th class="num">Distance</th><th class="num">Area</th><th class="num" title="Habitable rooms (bedrooms + living rooms) from the EPC">Rooms</th>'
+    + '<th class="num">£/m² today</th></tr></thead>';
+  const self = '<tr class="this">'
+    + `<td>This listing${L.address ? `: ${esc(titleCase(L.address))}` : ""}</td><td>For sale</td>`
+    + `<td class="num">${gbp(L.price)}<span class="d">asking</span></td>`
+    + `<td class="num">${gbp(pr.p50)}<span class="d">predicted</span></td><td class="num">—</td>`
+    + `<td class="num">${num(area, " m²")}${area && notes.imputedFloorArea ? est : ""}</td>`
+    + `<td class="num">${rooms ?? "—"}${rooms && roomsEstimated ? est : ""}</td>`
+    + `<td class="num">${askM2 ? gbp(askM2) : "—"}<span class="d">asking</span></td></tr>`;
+  const body = comps.map((c) => {
+    const m2 = isNum(c.floorArea) && c.floorArea ? c.priceToday / c.floorArea : null;
+    const dArea = isNum(c.floorArea) && area ? `<span class="d">${signed(c.floorArea - area)} m²</span>` : "";
+    const dRooms = isNum(c.rooms) && rooms ? `<span class="d">${signed(c.rooms - rooms)}</span>` : "";
+    return `<tr><td>${esc(titleCase(c.address))}</td><td>${monthYear(c.date)}</td><td class="num">${gbp(c.price)}</td>`
+      + `<td class="num">${gbp(c.priceToday)}${pctD(c.priceToday, L.price, "vs asking")}</td>`
+      + `<td class="num">${c.dist.toFixed(2)} km</td>`
+      + `<td class="num">${num(c.floorArea, " m²")}${dArea}</td>`
+      + `<td class="num">${isNum(c.rooms) ? c.rooms : "—"}${dRooms}</td>`
+      + `<td class="num">${m2 ? gbp(m2) : "—"}${pctD(m2, askM2, "vs asking")}</td></tr>`;
+  });
+  // median of the comparables, for a one-line summary against this listing
+  const med = (f) => { const v = comps.map(f).filter(isNum); return v.length ? median(v) : null; };
+  const mToday = med((c) => c.priceToday);
+  const mArea = med((c) => c.floorArea);
+  const mRooms = med((c) => c.rooms);
+  const mM2 = med((c) => (isNum(c.floorArea) && c.floorArea ? c.priceToday / c.floorArea : NaN));
+  const summary = '<tr class="summary"><td>Median of these sales</td><td></td><td></td>'
+    + `<td class="num">${gbp(mToday)}${pctD(mToday, L.price, "vs asking")}</td><td></td>`
+    + `<td class="num">${num(mArea, " m²")}${isNum(mArea) && area ? `<span class="d">${signed(mArea - area)} m²</span>` : ""}</td>`
+    + `<td class="num">${isNum(mRooms) ? mRooms : "—"}${isNum(mRooms) && rooms ? `<span class="d">${signed(mRooms - rooms, Number.isInteger(mRooms) ? 0 : 1)}</span>` : ""}</td>`
+    + `<td class="num">${mM2 ? gbp(mM2) : "—"}${pctD(mM2, askM2, "vs asking")}</td></tr>`;
+  return `<table class="comps">${head}<tbody>${self}${body.join("")}${summary}</tbody></table>`;
 }
 
 function kpi(label, value, sub = "", compare = "") {
