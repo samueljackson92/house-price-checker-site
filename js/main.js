@@ -11,6 +11,10 @@ const DATA = "data/";
 const $ = (id) => document.getElementById(id);
 
 const gbp = (v) => (v === null || v === undefined || Number.isNaN(v) ? "—" : "£" + Math.round(v).toLocaleString("en-GB"));
+// EPC age bands are stored as their midpoints (see buildYearFromYear in engine.js)
+const BUILD_BANDS = { 1880: "before 1900", 1914.5: "1900–1929", 1939.5: "1930–1949", 1958: "1950–1966", 1971: "1967–1975",
+  1979: "1976–1982", 1986.5: "1983–1990", 1993: "1991–1995", 1999: "1996–2002", 2004.5: "2003–2006", 2009: "2007–2011" };
+const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] || "");
 const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 const monthYear = (days) => daysToDate(days).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -188,22 +192,30 @@ function render() {
   v.className = "verdict " + (gap <= 0 ? "good" : inside ? "warn" : "bad");
 
   const n = [];
+  const warn = (title, body) => ({ warn: true, title, body });
   if (notes.imputedFloorArea) {
-    n.push(`No floor area in the listing or a matching EPC, so it's estimated at <strong>${Math.round(notes.imputedFloorArea.value)} m²</strong> `
-      + `(${esc(notes.imputedFloorArea.desc)}). Floor area is the model's most important input: enter the real figure if the floorplan shows it.`);
+    n.push(warn("No floor area for this home", `Not in the listing or a matching EPC, so it's estimated at <strong>${Math.round(notes.imputedFloorArea.value)} m²</strong> `
+      + `(${esc(notes.imputedFloorArea.desc)}). Floor area is the model's most important input: enter the real figure if the floorplan shows it.`));
   } else if (!isNum(row.floor_area)) {
-    n.push("No floor area known and too few similar sales nearby to estimate one. Enter it from the floorplan for a better estimate.");
+    n.push(warn("No floor area for this home", "None is known and there are too few similar sales nearby to estimate one. Enter it from the floorplan for a better estimate."));
   }
   if (notes.imputedEpc) {
-    n.push(`No EPC for this home, so its build era, energy rating and built form use ${esc(notes.imputedEpc)}. `
-      + "Pick the home above if you know which it is.");
+    const guessed = [!isNum(L.yearBuilt) && "build era", !L.epcRating && "energy rating", !L.builtForm && "built form"].filter(Boolean);
+    const missing = [!isNum(L.yearBuilt) && "year built", !L.epcRating && "EPC rating"].filter(Boolean);
+    const from = esc(notes.imputedEpc.replace(/^typical values from /, ""));
+    n.push(warn("No EPC for this home", (guessed.length ? `Its ${andList(guessed)} ${guessed.length > 1 ? "are" : "is"} guessed from ${from}. ` : "")
+      + (L.floorArea ? `Floor area uses the ${Math.round(L.floorArea)} m² you entered. ` : "")
+      + "Pick the home above if you know which it is"
+      + (missing.length ? `, or enter the ${andList(missing)} from the listing.` : ".")));
   }
   if (engine.meta.hpi.projected_months) {
     n.push(`Prices are in ${monthYear(engine.asOf)} money. The latest published house price index is for `
       + `${monthYear(Math.round(Date.parse(engine.meta.hpi.last_published) / 86400000))}; the last `
       + `${engine.meta.hpi.projected_months} month(s) are projected from the recent trend.`);
   }
-  $("notes").innerHTML = n.map((t) => `<div class="note">${t}</div>`).join("");
+  $("notes").innerHTML = n.map((t) => (t.warn
+    ? `<div class="note warn" role="alert"><span class="icon" aria-hidden="true">⚠</span><div><strong>${t.title}.</strong> ${t.body}</div></div>`
+    : `<div class="note">${t}</div>`)).join("");
 
   renderStrip(pr, L.price, comps);
   renderDrivers(pr);
@@ -329,7 +341,7 @@ function fmtValue(f, v) {
   if (LOG_RATIO.has(f)) return `${v >= 0 ? "+" : ""}${Math.round((Math.exp(v) - 1) * 100)}%`;
   if (f in CODES) return CODES[f][v] ?? String(v);
   if (["lat", "lon", "rot_a", "rot_b"].includes(f)) return v.toFixed(4);
-  if (f === "build_year") return `c. ${Math.round(v)}`;
+  if (f === "build_year") return BUILD_BANDS[v] || `c. ${Math.round(v)}`;
   if (f === "sale_t") {  // years since 2000
     const y = Math.floor(v);
     return new Date(Date.UTC(2000 + y, Math.min(11, Math.round((v - y) * 12)), 1))

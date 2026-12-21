@@ -15,7 +15,7 @@ const SUBTYPES = {
   maisonette: { type: "F", label: "Maisonette" },
 };
 const FIELDS = ["link", "price", "postcode", "house", "street", "subtype", "beds", "baths", "receptions", "area",
-  "areaUnit", "tenure", "epc", "plot", "parking", "garden"];
+  "areaUnit", "tenure", "epc", "yearBuilt", "plot", "parking", "garden"];
 const CHECKS = ["newBuild", "shared", "retirement", "auction", "listed", "flooded"];
 const STORE = "hpt-form-v1";
 const SQFT_PER_SQM = 10.7639;
@@ -52,6 +52,9 @@ export function toListing(raw) {
   if (area !== null && area <= 0) area = null;
   const sqm = area === null ? null : raw.areaUnit === "sqm" ? area : area / SQFT_PER_SQM;
   if (sqm !== null && (sqm < 15 || sqm > 2000)) errors.area = "That floor area looks wrong – check the unit.";
+  const yearBuilt = num(raw.yearBuilt);
+  const thisYear = new Date().getFullYear();
+  if (yearBuilt !== null && (yearBuilt < 1500 || yearBuilt > thisYear + 2)) errors.yearBuilt = `Enter a year between 1500 and ${thisYear + 2}.`;
   if (Object.keys(errors).length) return { errors };
   const house = raw.house || "";
   return {
@@ -59,7 +62,7 @@ export function toListing(raw) {
       price, postcode, house, street: raw.street || "", address: [house, raw.street].filter(Boolean).join(", "),
       type: sub.type, subtypeLabel: sub.label, builtForm: sub.builtForm || null, beds: Math.round(beds), baths: num(raw.baths),
       receptions: num(raw.receptions), floorArea: sqm ? Math.round(sqm * 10) / 10 : null,
-      tenure: raw.tenure || "", epcRating: raw.epc || "", plot: num(raw.plot), parking: raw.parking || "",
+      tenure: raw.tenure || "", epcRating: raw.epc || "", yearBuilt: yearBuilt === null ? null : Math.round(yearBuilt), plot: num(raw.plot), parking: raw.parking || "",
       garden: raw.garden || "", newBuild: !!raw.newBuild, shared: !!raw.shared, retirement: !!raw.retirement,
       auction: !!raw.auction, listed: !!raw.listed, flooded: !!raw.flooded, link: safeLink(raw.link),
     },

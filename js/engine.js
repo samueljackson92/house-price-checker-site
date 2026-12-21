@@ -72,6 +72,15 @@ export function listingBuiltForm(L, ptype, current) {
   return current ?? null;
 }
 
+// A stated year built on the scale the model learnt from: EPCs give an age band (stored as its midpoint) for
+// homes built before 2012, and the year after that (Python: build_year_from_year).
+const AGE_BANDS = [[1900, 1880], [1930, 1914.5], [1950, 1939.5], [1967, 1958], [1976, 1971], [1983, 1979],
+  [1991, 1986.5], [1996, 1993], [2003, 1999], [2007, 2004.5], [2012, 2009]];
+export function buildYearFromYear(y) {
+  for (const [before, mid] of AGE_BANDS) if (y < before) return mid;
+  return y;
+}
+
 export function expectedBeds(rooms, ptype) {
   if (typeof rooms !== "number" || Number.isNaN(rooms) || !rooms) return null;
   return Math.max(0, rooms - (["D", "S"].includes(ptype) && rooms >= 5 ? 2 : 1));
@@ -384,6 +393,7 @@ export class Engine {
       if (L.epcRating) row.epc_rating_num = RATING_NUM[L.epcRating] ?? null;
     }
     row.built_form = listingBuiltForm(L, ptype, row.built_form);
+    if (isNum(L.yearBuilt)) row.build_year = buildYearFromYear(L.yearBuilt);
     if (home) {
       const prior = home.sales.filter((s) => s.date < this.today);
       if (prior.length) {
